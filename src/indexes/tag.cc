@@ -402,34 +402,9 @@ const InternedStringPtr &Tag::EntriesFetcherIterator::operator*() const {
 }
 
 float Tag::EntriesFetcherIterator::GetScore() const {
-  // Search() populates values/prefixes only when the scoring inputs are valid.
-  if (scoring_context_.values.empty() && scoring_context_.prefixes.empty()) {
-    return 0.0f;
-  }
-
-  const auto &parameters = scoring_context_.parameters;
-  const BorrowedInternedStringPtr key(current_);
-  const uint32_t doc_len = parameters.needs_doc_len
-                               ? parameters.index_schema->GetDocumentLength(key)
-                               : 0;
-  float score = 0.0f;
-  for (const auto &[value, idf] : scoring_context_.values) {
-    if (index_->ContainsKey(value, key)) {
-      score += parameters.scorer->ScoreLeaf(
-          {idf, 1, doc_len, parameters.avg_doc_len, parameters.weight});
-    }
-  }
-  for (const auto &prefix : scoring_context_.prefixes) {
-    const uint32_t dt = static_cast<uint32_t>(std::min<size_t>(
-        index_->GetPrefixMatchDocCount(prefix, key), parameters.total_docs));
-    if (dt == 0) {
-      continue;
-    }
-    score += parameters.scorer->ScoreLeaf(
-        {parameters.scorer->PrecomputeIDF({parameters.total_docs, dt}), 1,
-         doc_len, parameters.avg_doc_len, parameters.weight});
-  }
-  return score;
+  return index_->ScoreKey(scoring_context_.terms,
+                          BorrowedInternedStringPtr(current_),
+                          scoring_context_.parameters);
 }
 
 void Tag::EntriesFetcherIterator::AdvanceToNextNonEmpty() {
@@ -456,34 +431,74 @@ std::unique_ptr<EntriesFetcherIteratorBase> Tag::EntriesFetcher::Begin() {
                                                   extras_, scoring_context_);
 }
 
+Tag::ScoringTerms Tag::ResolveScoringTerms(const query::TagPredicate &predicate,
+                                           const scoring::Scorer &scorer,
+                                           uint32_t total_docs) const {
+  ScoringTerms terms;
+  // Dedupe values that collapse to the same tag under the index's case rules
+  // (e.g. `{red|Red}` on a case-insensitive index).
+  absl::flat_hash_set<std::string> seen;
+  for (const auto &value : predicate.GetTags()) {
+    if (!seen.insert(Normalize(value)).second) {
+      continue;
+    }
+    if (!value.empty() && value.back() == '*') {
+      terms.prefixes.push_back(value);
+      continue;
+    }
+    // dt and total_docs come from independently-locked counters; clamp to keep
+    // dt <= total_docs. An absent value (dt == 0) never contributes a term.
+    const uint32_t dt = static_cast<uint32_t>(
+        std::min<size_t>(GetTagValueDocCount(value), total_docs));
+    if (dt == 0) {
+      continue;
+    }
+    terms.values.emplace_back(value, scorer.PrecomputeIDF({total_docs, dt}));
+  }
+  return terms;
+}
+
+float Tag::ScoreKey(const ScoringTerms &terms, BorrowedInternedStringPtr key,
+                    const ScoringParameters &parameters) const {
+  if (terms.empty()) {
+    return 0.0f;
+  }
+  const uint32_t doc_len = parameters.needs_doc_len
+                               ? parameters.index_schema->GetDocumentLength(key)
+                               : 0;
+  float sum = 0.0f;
+  for (const auto &[value, idf] : terms.values) {
+    if (!ContainsKey(value, key)) {
+      continue;
+    }
+    sum += parameters.scorer->ScoreLeaf({idf, /*term_frequency=*/1, doc_len,
+                                         parameters.avg_doc_len,
+                                         parameters.weight});
+  }
+  for (const auto &prefix : terms.prefixes) {
+    const uint32_t dt = static_cast<uint32_t>(std::min<size_t>(
+        GetPrefixMatchDocCount(prefix, key), parameters.total_docs));
+    if (dt == 0) {
+      continue;
+    }
+    sum += parameters.scorer->ScoreLeaf(
+        {parameters.scorer->PrecomputeIDF({parameters.total_docs, dt}),
+         /*term_frequency=*/1, doc_len, parameters.avg_doc_len,
+         parameters.weight});
+  }
+  return sum;
+}
+
 // TODO: b/357027854 - Support Suffix/Infix Search
 std::unique_ptr<EntriesFetcherBase> Tag::Search(
     const query::TagPredicate &predicate, bool negate,
     ScoringParameters scoring_parameters) const {
+  // Negated matches are filters, not ranked terms; they score 0.
   ScoringContext scoring_context{.parameters = scoring_parameters};
-  if (!negate && scoring_parameters.index_schema != nullptr &&
-      scoring_parameters.scorer != nullptr &&
+  if (!negate && scoring_parameters.scorer != nullptr &&
       scoring_parameters.total_docs > 0) {
-    absl::flat_hash_set<std::string> seen;
-    for (const auto &value : predicate.GetTags()) {
-      std::string normalized =
-          case_sensitive_ ? value : absl::AsciiStrToLower(value);
-      if (!seen.insert(normalized).second) {
-        continue;
-      }
-      if (!value.empty() && value.back() == '*') {
-        scoring_context.prefixes.push_back(value);
-        continue;
-      }
-      const uint32_t dt = static_cast<uint32_t>(std::min<size_t>(
-          GetTagValueDocCount(value), scoring_parameters.total_docs));
-      if (dt == 0) {
-        continue;
-      }
-      scoring_context.values.emplace_back(
-          value, scoring_parameters.scorer->PrecomputeIDF(
-                     {scoring_parameters.total_docs, dt}));
-    }
+    scoring_context.terms = ResolveScoringTerms(
+        predicate, *scoring_parameters.scorer, scoring_parameters.total_docs);
   }
 
   // Collect matched rax slots (each slot's 8 bytes encode a bag) without

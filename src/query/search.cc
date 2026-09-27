@@ -749,19 +749,10 @@ struct ResolvedLeaf {
   bool has_original = false;
 
   // --- Tag leaf (TagPredicate) ---
-  // Null for text leaves. When set, `tag_values` holds one (query tag value,
-  // precomputed IDF) entry per value that actually exists in the index; the
-  // per-document walk looks the document's tags up via `tag_index` and sums the
-  // BM25 term (with F ≡ 1) for each value the document carries. The one
-  // dynamic_cast to TagPredicate happens once here (in ResolveLeaves), so the
-  // per-candidate ScoreNode walk needs only a cheap map lookup.
+  // Null for text leaves. The one dynamic_cast to TagPredicate happens in
+  // ResolveLeaves, so the per-candidate ScoreNode walk needs only a map lookup.
   const indexes::Tag *tag_index = nullptr;
-  absl::InlinedVector<std::pair<std::string, float>, 4> tag_values;
-
-  // Tag prefix query values (`foo*`), as views into the TagPredicate's tag
-  // strings. Nothing is precomputed: the representative value is per-document,
-  // so Tag::GetPrefixMatchDocCount resolves its dt per candidate.
-  absl::InlinedVector<absl::string_view, 2> tag_prefixes;
+  indexes::Tag::ScoringTerms tag_terms;
 
   // --- Expansion leaf (Prefix/Suffix/Fuzzy) ---
   // One entry per matched expansion term: its posting list plus that term's own
@@ -957,46 +948,17 @@ void ResolveLeaves(const Predicate *predicate, uint32_t total_docs,
       break;
     }
     case PredicateType::kTag: {
-      // Only a real TagPredicate carries the index + values needed to score;
       // dynamic_cast guards against a non-TagPredicate kTag leaf (e.g. a test
-      // mock), which resolves to an empty leaf and contributes 0.
+      // mock), which stays unresolved and contributes 0.
       auto tag_pred = dynamic_cast<const TagPredicate *>(predicate);
       if (!tag_pred || resolved.contains(tag_pred)) break;
       const indexes::Tag *tag_index = tag_pred->GetIndex();
       if (tag_index == nullptr) break;
 
-      // A tag value is scored as a BM25 term with F ≡ 1: IDF over the number of
-      // documents carrying that value (dt). Resolve dt + IDF once per value
-      // here; the per-document walk sums the values a document actually
-      // carries. A union (`{red|blue}`) resolves several values, each
-      // contributing its own term.
       ResolvedLeaf leaf;
       leaf.tag_index = tag_index;
-      // Dedupe query values that collapse to the same tag under the index's
-      // case rules (e.g. `{red|Red}` on a case-insensitive index)
-      const bool case_sensitive = tag_index->IsCaseSensitive();
-      absl::flat_hash_set<std::string> seen;
-      for (const auto &value : tag_pred->GetTags()) {
-        std::string norm =
-            case_sensitive ? value : absl::AsciiStrToLower(value);
-        if (!seen.insert(norm).second) continue;
-        // A prefix value (`foo*`) is scored as an expansion: ScoreNode credits
-        // a single representative matched value per document (never the sum).
-        // Which value that is depends on the document, so only the prefix is
-        // recorded here; the dt/IDF resolve per candidate.
-        if (!value.empty() && value.back() == '*') {
-          leaf.tag_prefixes.push_back(value);
-          continue;
-        }
-        uint32_t dt = static_cast<uint32_t>(std::min<size_t>(
-            tag_index->GetTagValueDocCount(value), total_docs));
-        // A value absent from the index (dt == 0) has no matching document and
-        // never contributes a term; skip it so the per-document walk stays a
-        // simple sum over present values.
-        if (dt == 0) continue;
-        leaf.tag_values.emplace_back(value,
-                                     scorer->PrecomputeIDF({total_docs, dt}));
-      }
+      leaf.tag_terms =
+          tag_index->ResolveScoringTerms(*tag_pred, *scorer, total_docs);
       resolved.emplace(tag_pred, std::move(leaf));
       break;
     }
@@ -1124,55 +1086,23 @@ std::optional<float> ScoreNode(const Predicate *predicate,
     // admitted it, so there is no nullopt (non-match) path.
     case PredicateType::kNumeric:
       return 0.0f;
-    // A tag value is scored as a BM25 term with F ≡ 1 (term frequency is not
-    // counted): IDF over the per-tag-value document count, normalized by the
-    // document's TEXT length, honoring $weight. A union (`{red|blue}`) sums the
-    // terms for every matched value the document carries. Doc-length inputs
-    // come from the index's TEXT field; on a text-less index avg_doc_len is 0
-    // and ScoreLeaf returns 0 (a well-defined score, not Redis's nan).
+    // Scoring model documented at Tag::ScoringParameters; shared with the
+    // drain-loop iterator so both paths score identically.
     case PredicateType::kTag: {
+      // Unresolved (e.g. a mock leaf) contributes 0 without rejecting the
+      // already-admitted candidate.
       auto it = score_ctx.resolved.find(predicate);
-      // A tag leaf is always resolved (unlike non-scored text predicates), but
-      // guard defensively: an unresolved or index-less leaf contributes 0
-      // without rejecting the already-admitted candidate.
-      if (it == score_ctx.resolved.end()) return 0.0f;
-      const ResolvedLeaf &leaf = it->second;
-      if (leaf.tag_index == nullptr ||
-          (leaf.tag_values.empty() && leaf.tag_prefixes.empty())) {
+      if (it == score_ctx.resolved.end() || it->second.tag_index == nullptr) {
         return 0.0f;
       }
-
-      uint32_t doc_len = 0;
-      if (score_ctx.needs_doc_len && score_ctx.total_docs > 0) {
-        doc_len = score_ctx.index_schema.GetDocumentLength(key);
-      }
-
-      // Sum the BM25 term (F ≡ 1) for each resolved value the document carries.
-      // ContainsKey normalizes per the index's case rules and tests membership
-      // via the value's posting bag, avoiding a per-candidate parse of the
-      // document's full tag set. An untracked key matches no value and scores
-      // 0.
-      float sum = 0.0f;
-      for (const auto &[value, idf] : leaf.tag_values) {
-        if (!leaf.tag_index->ContainsKey(value, key)) continue;
-        sum += score_ctx.scorer->ScoreLeaf({idf, /*term_frequency=*/1, doc_len,
-                                            score_ctx.avg_doc_len,
-                                            predicate->GetWeight()});
-      }
-      // Each prefix contributes ONE matched value (the doc's first), never the
-      // sum; a union still sums. Clamp as ResolveLeaves does -- dt and
-      // total_docs come from independently-locked counters.
-      for (absl::string_view prefix : leaf.tag_prefixes) {
-        const uint32_t dt = static_cast<uint32_t>(std::min<size_t>(
-            leaf.tag_index->GetPrefixMatchDocCount(prefix, key),
-            score_ctx.total_docs));
-        if (dt == 0) continue;
-        sum += score_ctx.scorer->ScoreLeaf(
-            {score_ctx.scorer->PrecomputeIDF({score_ctx.total_docs, dt}),
-             /*term_frequency=*/1, doc_len, score_ctx.avg_doc_len,
-             predicate->GetWeight()});
-      }
-      return sum;
+      return it->second.tag_index->ScoreKey(
+          it->second.tag_terms, key,
+          {.index_schema = &score_ctx.index_schema,
+           .scorer = score_ctx.scorer,
+           .total_docs = score_ctx.total_docs,
+           .avg_doc_len = score_ctx.avg_doc_len,
+           .weight = predicate->GetWeight(),
+           .needs_doc_len = score_ctx.needs_doc_len});
     }
     // kNegate is a filter already applied by the pre-filter, and kNone has no
     // term occurrence to score; neither contributes to relevance.
@@ -1388,7 +1318,9 @@ absl::StatusOr<std::vector<indexes::BorrowedNeighbor>> DoSearchNonVector(
   const bool requires_prefilter_evaluation =
       IsUnsolvedQuery(parameters.filter_parse_results.query_operations,
                       parameters.filter_parse_results.is_match_all);
-  // Negated queries are covered: negate implies prefilter evaluation.
+  // Every fetcher a solved query pushes (text, tag, numeric, OR of those)
+  // scores its own keys, so the drain loop reads scores directly. Prefiltered
+  // queries (AND, negate) and match-all go through ScoreTextQuery instead.
   const bool score_in_drain = !options::IsScoringDisabled() &&
                               !requires_prefilter_evaluation &&
                               !parameters.filter_parse_results.is_match_all;
@@ -1429,8 +1361,9 @@ absl::StatusOr<std::vector<indexes::BorrowedNeighbor>> DoSearchNonVector(
   if (!requires_prefilter_evaluation) {
     bool needs_dedup =
         NeedsDeduplication(parameters.filter_parse_results.query_operations);
-    // Key -> slot in `borrowed`; a fetcher contributes its full key score once,
-    // and separate OR-branch fetchers add to the same result.
+    // Key -> slot in `borrowed`. A tag fetcher yields a key once per matched
+    // value while its GetScore() already sums all of them, so each fetcher is
+    // credited once; distinct OR-branch fetchers each add to the same slot.
     absl::flat_hash_map<const char *, size_t> seen_at;
     std::vector<size_t> last_score_fetcher;
     if (needs_dedup) {
@@ -1447,7 +1380,6 @@ absl::StatusOr<std::vector<indexes::BorrowedNeighbor>> DoSearchNonVector(
       while (!iterator->Done()) {
         const auto &key = **iterator;
         BACKGROUND_PAUSEPOINT("search_entries_fetcher");
-        // Skip keys not in the INKEYS set (when specified).
         if (parameters.inkeys.has_value() &&
             !parameters.inkeys->contains(key->Str())) {
           iterator->Next();

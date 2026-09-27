@@ -8,6 +8,7 @@
 #define VALKEYSEARCH_SRC_INDEXES_TAG_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -16,6 +17,7 @@
 
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/functional/any_invocable.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
@@ -115,6 +117,14 @@ class Tag : public IndexBase {
   bool ContainsKey(absl::string_view value, BorrowedInternedStringPtr key) const
       ABSL_NO_THREAD_SAFETY_ANALYSIS;
 
+  // A tag value is scored as a BM25 term with F ≡ 1: IDF over the number of
+  // documents carrying the value, normalized by the document's TEXT length. A
+  // union (`{red|blue}`) sums the terms for every value the document carries.
+  // On a text-less index avg_doc_len is 0 and ScoreLeaf yields 0 (well-defined,
+  // unlike Redis's nan).
+  //
+  // Query-invariant inputs, shared by the drain-loop iterator and ScoreNode so
+  // both paths produce identical scores.
   struct ScoringParameters {
     const IndexSchema *index_schema = nullptr;
     const scoring::Scorer *scorer = nullptr;
@@ -124,10 +134,31 @@ class Tag : public IndexBase {
     bool needs_doc_len = false;
   };
 
+  // Predicate values resolved once per query against this index.
+  struct ScoringTerms {
+    // (query value, IDF) for each value present in the index.
+    absl::InlinedVector<std::pair<std::string, float>, 4> values;
+    // Prefix values (`foo*`). The credited value is per document, so its
+    // IDF resolves per key.
+    absl::InlinedVector<std::string, 2> prefixes;
+    bool empty() const { return values.empty() && prefixes.empty(); }
+  };
+
+  ScoringTerms ResolveScoringTerms(const query::TagPredicate &predicate,
+                                   const scoring::Scorer &scorer,
+                                   uint32_t total_docs) const
+      ABSL_LOCKS_EXCLUDED(index_mutex_);
+
+  // Sum of the BM25 terms `key` carries. Each prefix credits ONE matched value
+  // (the document's first), never the sum. Lock-free like ContainsKey.
+  float ScoreKey(const ScoringTerms &terms, BorrowedInternedStringPtr key,
+                 const ScoringParameters &parameters) const
+      ABSL_NO_THREAD_SAFETY_ANALYSIS;
+
+  // Carried by EntriesFetcher so its iterator can score keys in the drain loop.
   struct ScoringContext {
     ScoringParameters parameters;
-    std::vector<std::pair<std::string, float>> values;
-    std::vector<std::string> prefixes;
+    ScoringTerms terms;
   };
 
   // Iterator yielded by EntriesFetcher::Begin(). Walks a vector of rax slots
