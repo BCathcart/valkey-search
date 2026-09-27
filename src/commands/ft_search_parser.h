@@ -35,13 +35,20 @@ struct SearchCommand : public QueryCommand {
   // optimized with LIMIT based trimming. Implement the correct logic here to
   // return true when those clauses are present.
   bool RequiresCompleteResults() const override {
-    return sortby_parameter.has_value();
+    return sortby_parameter.has_value() || inkeys.has_value();
   }
 
   query::SerializationRange GetSerializationRange() const;
 
   bool with_sort_keys{false};
   bool with_scores{false};
+
+  // True when the last RETURN clause was `RETURN 0`; folded into no_content
+  // after parsing (ParseCommand).
+  // This is separate from SearchParameters.no_content during parsing
+  // as there can be many or none return clause, and only the last RETURN is
+  // effective
+  bool return_no_fields{false};
 };
 
 }  // namespace valkey_search
