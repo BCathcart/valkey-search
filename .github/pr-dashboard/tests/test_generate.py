@@ -4,6 +4,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 import urllib.error
@@ -31,7 +33,8 @@ def review(actor, state, at):
 
 def node(number=1, author="alice", draft=False, requested=(), reviews=(), comments=(), events=(),
          rollup="SUCCESS", mergeable="MERGEABLE", committed="2026-11-01T00:00:00Z",
-         created="2026-11-01T00:00:00Z", totals=None, commit_author=None, contexts=None, parents=None):
+         created="2026-11-01T00:00:00Z", totals=None, commit_author=None, contexts=None, parents=None,
+         recent=None):
     totals = totals or {}
     commit = {"committedDate": committed, "statusCheckRollup": {"state": rollup}}
     if commit_author is not None:
@@ -50,6 +53,9 @@ def node(number=1, author="alice", draft=False, requested=(), reviews=(), commen
         "comments": {"totalCount": totals.get("comments", len(comments)), "nodes": list(comments)},
         "recentComments": {"nodes": list(comments)},
         "commits": {"nodes": [{"commit": commit}]},
+        **({"recentCommits": {"nodes": [{"commit": {"committedDate": t, "author": {"user": {"login": who} if who else None},
+                                                    "parents": {"totalCount": np}}} for t, who, np in recent]}}
+           if recent is not None else {}),
         "timelineItems": {"totalCount": totals.get("events", len(events)),
                           "nodes": [{"createdAt": at, "requestedReviewer": r} for r, at in events]},
     }
@@ -284,7 +290,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(p["lastHuman"], {"login": "alice", "kind": "merge", "isAuthor": True})
         self.assertEqual((p["lastHumanActivityAt"], p["idleDays"]), ("2026-11-21T00:00:00Z", 19.0))  # idle unchanged
         self.assertEqual((r["authorActiveDays"], r["othersActiveDays"], r["mergeSinceReview"]), (None, None, True))
-        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "only a merge of the base branch since their review"))
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "since their review, only merge commits among the last 10 commits read"))
         # The same commit with one parent is an answer.
         r = self.shape(node(parents=1, **kw))["reviewers"][0]
         self.assertEqual((r["authorActiveDays"], r["move"]), (19.0, "reviewer"))
@@ -295,7 +301,7 @@ class ShapeTest(unittest.TestCase):
         # Commented, only a merge since.
         cm = [review(user("fp1"), "COMMENTED", "2026-11-19T00:00:00Z")]
         r = self.shape(node(parents=2, reviews=cm, committed="2026-11-21T00:00:00Z"))["reviewers"][0]
-        self.assertEqual(r["moveWhy"], "commented, not re-requested, only a merge of the base branch since")
+        self.assertEqual(r["moveWhy"], "commented, not re-requested; since then only merge commits among the last 10 commits read")
 
     def test_reviewer_spoke_after_author_answer(self):
         # #1744-like: changes requested, author replies in a review, reviewer comments again later.
@@ -304,7 +310,7 @@ class ShapeTest(unittest.TestCase):
                  comments=[{"author": user("fp1"), "body": "", "createdAt": "2026-11-20T19:51:14Z"}],
                  committed="2026-11-20T18:46:55Z", parents=2)
         r = self.shape(n)["reviewers"][0]
-        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "author answered, then they commented again"))
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "author answered, then this reviewer was active again"))
         # Without the reviewer's later comment the author's reply makes it the reviewer's move.
         n["comments"]["nodes"] = n["recentComments"]["nodes"] = []
         self.assertEqual(self.shape(n)["reviewers"][0]["move"], "reviewer")
@@ -507,6 +513,140 @@ class IndependenceTest(unittest.TestCase):
         self.assertNotIn("1346", src)
 
 
+def row_texts(rows):
+    """Run the page's own row-text functions (index.html) in node on reviewer rows."""
+    with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    names = ("esc", "d1", "STATUS", "revLabel", "ago", "reviewStatus", "requestText", "MOVE")
+    src = []
+    for name in names:
+        m = re.search(rf"^(?:const|function) {name}\b.*?(?=^(?:const|function|//|for|\$)|\Z)", page, re.S | re.M)
+        src.append(m.group(0))
+    js = "\n".join(src) + """
+const rows = JSON.parse(process.argv[1]);
+console.log(JSON.stringify(rows.map(r => ({status: reviewStatus(r)[1], request: requestText(r),
+  move: MOVE[r.move][1], label: revLabel(r), awaiting: !r.reviewed, grey: r.move === "done",
+  prefix: r.move === "done" ? "Approved, no action." : r.reviewed ? "Approved, then re-requested." : "Awaiting."}))));"""
+    out = subprocess.run(["node", "-e", js, json.dumps(rows)], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+class RoundSixTest(unittest.TestCase):
+    """Rows must never contradict themselves or say more than the data."""
+    AP = "2026-11-20T00:00:00Z"
+
+    def row(self, **kw):
+        return g.shape(node(**kw), FP, MT, NOW)
+
+    def test_approved_then_re_requested_is_reviewers_move(self):
+        n1 = dict(number=1, requested=[user("fp1")], reviews=[review(user("fp1"), "APPROVED", self.AP)],
+                  events=[(user("fp1"), "2026-11-01T00:00:00Z"), (user("fp1"), "2026-11-25T00:00:00Z")])
+        p = self.row(**n1)
+        r = p["reviewers"][0]
+        self.assertEqual((r["status"], r["reRequested"], r["reviewed"]), ("Approved", True, True))
+        self.assertEqual((r["move"], r["moveWhy"]), ("reviewer", "re-requested after their review"))
+        self.assertEqual(p["stage"], "maintainer")  # stage still reads the approval
+        u = g.people([p], sorted(FP), sorted(MT))[0]
+        # Counts unchanged: Awaiting is "not approved".
+        self.assertEqual((u["awaiting"], u["requestedNow"], u["oldestWait"], u["unhealthy"]), (0, 0, None, 0))
+        self.assertEqual(u["prs"][0]["move"], "reviewer")
+        # On a draft the same row is the author's move.
+        r = self.row(draft=True, **n1)["reviewers"][0]
+        self.assertEqual((r["reviewed"], r["move"], r["moveWhy"]), (True, "author", "draft"))
+
+    def test_row_class_and_prefix_follow_the_move(self):
+        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn('<tr class="${r.move === "done" ? "done" : "awaiting"}">', page)
+        self.assertIn('${r.move === "done" ? "Approved, no action." : r.reviewed ? "Approved, then re-requested." : "Awaiting."}', page)
+        self.assertIn("An approver who is re-requested shows Next move Reviewer but is not counted as awaiting.", page)
+        self.assertNotIn("approved, then re-requested", page)
+        self.assertNotIn('r.reviewed ? "done"', page)
+        self.assertNotIn('r.reviewed ? "Approved, no action."', page)
+
+    def test_real_commit_before_merge_head_counts(self):
+        # #1744-like: changes requested, author commit, then a merge head 27 s later.
+        cr = [review(user("fp1"), "CHANGES_REQUESTED", "2026-11-19T00:17:05Z")]
+        recent = [("2026-11-18T00:00:00Z", "alice", 1), ("2026-11-20T18:46:28Z", "alice", 1),
+                  ("2026-11-20T18:46:55Z", "alice", 2)]
+        p = self.row(reviews=cr, committed="2026-11-20T18:46:55Z", commit_author="alice", parents=2, recent=recent)
+        r = p["reviewers"][0]
+        self.assertEqual(p["lastHuman"]["kind"], "merge")  # head still sets last activity and idle
+        self.assertEqual(p["lastHumanActivityAt"], "2026-11-20T18:46:55Z")
+        self.assertEqual((r["authorActiveDays"], r["mergeSinceReview"], r["move"]), (19.2, False, "reviewer"))
+
+    def test_only_merges_among_fetched_commits(self):
+        cr = [review(user("fp1"), "CHANGES_REQUESTED", "2026-11-19T00:00:00Z")]
+        recent = [("2026-11-10T00:00:00Z", "alice", 1), ("2026-11-20T00:00:00Z", "alice", 2), ("2026-11-21T00:00:00Z", "bob", 2)]
+        r = self.row(reviews=cr, committed="2026-11-21T00:00:00Z", parents=2, recent=recent)["reviewers"][0]
+        self.assertEqual((r["authorActiveDays"], r["othersActiveDays"], r["mergeSinceReview"]), (None, None, True))
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "since their review, only merge commits among the last 10 commits read"))
+        # A reviewer's own non-merge commit after the review means it is not "only merges".
+        recent.append(("2026-11-22T00:00:00Z", "fp1", 1))
+        r = self.row(reviews=cr, committed="2026-11-22T00:00:00Z", recent=recent)["reviewers"][0]
+        self.assertFalse(r["mergeSinceReview"])
+        self.assertEqual(r["move"], "author")
+
+    def test_after_author_uses_timestamps_not_rounded_days(self):
+        # Reviewer comment 65 minutes after the author's commit: Unclear at every generation time.
+        n = node(reviews=[review(user("fp1"), "CHANGES_REQUESTED", "2026-11-19T00:00:00Z")],
+                 comments=[{"author": user("fp1"), "body": "", "createdAt": "2026-11-20T19:51:00Z"}],
+                 committed="2026-11-20T18:46:00Z", commit_author="alice")
+        for minutes in range(0, 240, 6):
+            now = datetime.fromtimestamp(NOW.timestamp() + minutes * 60, timezone.utc)
+            r = g.shape(n, FP, MT, now)["reviewers"][0]
+            self.assertEqual((r["activeAfterAuthor"], r["move"]), (True, "unclear"), minutes)
+
+    def test_approved_with_older_request_stays_no_action(self):
+        for at in ("2026-11-10T00:00:00Z", self.AP):  # earlier, and the same instant
+            p = self.row(requested=[user("fp1")], reviews=[review(user("fp1"), "APPROVED", self.AP)],
+                         events=[(user("fp1"), at)])
+            r = p["reviewers"][0]
+            self.assertEqual((r["reRequested"], r["reviewed"], r["move"]), (False, True, "done"), at)
+            self.assertEqual(g.people([p], sorted(FP), sorted(MT))[0]["awaiting"], 0)
+
+    def test_reviewer_commit_after_author_answer(self):
+        # Changes requested, author comments, then the reviewer pushes the head commit.
+        n = node(reviews=[review(user("fp1"), "CHANGES_REQUESTED", "2026-11-19T00:00:00Z")],
+                 comments=[{"author": user("alice"), "body": "", "createdAt": "2026-11-20T00:00:00Z"}],
+                 committed="2026-11-22T00:00:00Z", commit_author="fp1")
+        r = g.shape(n, FP, MT, NOW)["reviewers"][0]
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "author answered, then this reviewer was active again"))
+
+    def test_merge_reason_does_not_name_a_branch(self):
+        cr = [review(user("fp1"), "CHANGES_REQUESTED", "2026-11-19T00:00:00Z")]
+        r = g.shape(node(reviews=cr, committed="2026-11-21T00:00:00Z", parents=2), FP, MT, NOW)["reviewers"][0]
+        self.assertEqual(r["moveWhy"], "since their review, only merge commits among the last 10 commits read")
+
+    def test_dismissed_and_still_requested_says_dismissed(self):
+        r = self.row(requested=[user("fp1")], reviews=[review(user("fp1"), "DISMISSED", self.AP)],
+                     events=[(user("fp1"), "2026-11-10T00:00:00Z")])["reviewers"][0]
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "review dismissed; GitHub still lists them as requested"))
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_rendered_row_text(self):
+        ev = lambda *ts: [(user("fp1"), t) for t in ts]
+        cases = [
+            # approved, then re-requested
+            (dict(requested=[user("fp1")], reviews=[review(user("fp1"), "APPROVED", self.AP)], events=ev("2026-11-25T00:00:00Z")),
+             {"status": "Approved 20d ago", "request": "re-requested 15d ago", "move": "Reviewer",
+              "label": "approved, re-requested", "awaiting": False, "grey": False,
+              "prefix": "Approved, then re-requested."}),
+            # request at the same instant as the latest review
+            (dict(requested=[user("fp1")], reviews=[review(user("fp1"), "COMMENTED", self.AP)], events=ev(self.AP)),
+             {"status": "Commented 20d ago", "request": "requested 20d ago, not after their latest review",
+              "move": "Unclear", "label": "commented", "awaiting": True, "grey": False, "prefix": "Awaiting."}),
+            # approved, request older than the approval
+            (dict(requested=[user("fp1")], reviews=[review(user("fp1"), "APPROVED", self.AP)], events=ev("2026-11-10T00:00:00Z")),
+             {"status": "Approved 20d ago", "request": "requested 30d ago, not after their latest review",
+              "move": "No action", "label": "approved", "awaiting": False, "grey": True,
+              "prefix": "Approved, no action."}),
+        ]
+        rows = [g.people([g.shape(node(**kw), FP, MT, NOW)], sorted(FP), sorted(MT))[0]["prs"][0] for kw, _ in cases]
+        for got, (kw, want) in zip(row_texts(rows), cases):
+            self.assertEqual(got, want, kw)
+
+
 class RenderTest(unittest.TestCase):
     TEMPLATE = "<html><script>const DATA = /*__DATA__*/null;</script></html>"
 
@@ -529,13 +669,15 @@ class RenderTest(unittest.TestCase):
             page = f.read()
         for label in ("CI passing", "CI failing", "CI running", "no CI", "merge conflict", "merge check pending",
                       "Not reviewed yet", "Next move", "On the PR", "What do these columns mean?", "No action",
-                      "assigned manually", "before their latest review", "unsuccessful checks",
+                      "assigned manually", "not after their latest review", "unsuccessful checks", ", re-requested",
+                      "No action: they approved and have not been re-requested since", "among the last 10 commits read",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action", "(this reviewer)",
                       "merge commit by", "not when it was pushed",
                       "Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request.",
                       "Within each panel, categories do not overlap: every PR is in one stage and one idle range."):
             self.assertIn(label, page)
-        for old in ('"passing"', '"failing"', '"Done"', 'Every check', 'stage and idle panels below do not overlap', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
+        for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
+                    "they commented again", 'stage and idle panels below do not overlap', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
             self.assertNotIn(old, page)
         # Every whose-move value the generator can emit has a label on the page.
         for who in ("reviewer", "author", "unclear", "done"):

@@ -29,6 +29,8 @@ PLACEHOLDER = "/*__DATA__*/null"
 # Reviews use last:100 (newest kept), not latestReviews: latestReviews drops a
 # person's review once they are re-requested.
 REQ_MAX, REVIEWS_MAX, COMMENTS_MAX, RECENT_MAX, EVENTS_MAX = 30, 100, 100, 50, 100
+# Recent commits read to find who answered a review (merge commits skipped).
+COMMITS_READ = 10
 
 PR_QUERY = """
 query($owner:String!, $repo:String!, $cursor:String) {
@@ -43,6 +45,7 @@ query($owner:String!, $repo:String!, $cursor:String) {
         reviews(last:100) { totalCount nodes { author { __typename login } state submittedAt } }
         comments(first:100) { totalCount nodes { author { __typename login } authorAssociation body createdAt } }
         recentComments: comments(last:50) { nodes { author { __typename login } createdAt } }
+        recentCommits: commits(last:10) { nodes { commit { committedDate author { user { login } } parents { totalCount } } } }
         commits(last:1) { nodes { commit { committedDate author { user { login } } parents { totalCount }
           statusCheckRollup { state contexts(first:1) {
             checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
@@ -239,11 +242,21 @@ def shape(node, fp_pool, mt_pool, now):
     # cannot resolve one (unlinked email), to the PR author.
     commit_by = ((commit.get("author") or {}).get("user") or {}).get("login") or author
     if commit.get("committedDate"):
-        # A head commit with two parents is a merge (usually of the base branch):
-        # it counts for idle and last activity, never as answering a review.
+        # A head commit with two or more parents is a merge commit: it counts
+        # for idle and last activity. Who answered a review is read from the
+        # recent commits below instead, skipping merge commits.
         merge = ((commit.get("parents") or {}).get("totalCount") or 1) > 1
         human.append((commit["committedDate"], commit_by, "merge" if merge else "commit"))
     human = [(parse_ts(t), who, kind) for t, who, kind in human]
+    # Activity that can answer a review: reviews, comments, opening, and the
+    # newest COMMITS_READ commits that are not merges. (time, login, is_merge)
+    recent = [((c.get("commit") or {})) for c in (node.get("recentCommits") or node["commits"])["nodes"]]
+    commits_read = [(parse_ts(c["committedDate"]),
+                     ((c.get("author") or {}).get("user") or {}).get("login") or author,
+                     ((c.get("parents") or {}).get("totalCount") or 1) > 1)
+                    for c in recent if c.get("committedDate")]
+    answers = [(t, who) for t, who, kind in human if kind not in ("commit", "merge")] \
+        + [(t, who) for t, who, is_merge in commits_read if not is_merge]
     # Ties keep the earliest entry in the list above (opened, reviews, comments, commit).
     last_t, last_who, last_kind = max(human, key=lambda h: h[0])
     last_human = last_t.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -291,16 +304,21 @@ def shape(node, fp_pool, mt_pool, now):
         # Latest human activity by anyone else (and by the author) after this
         # person's latest review.
         others = author_since = None
-        merge_since = False
+        merge_since = after_author = False
+        own = [t for t, who in answers if who == login]
+        own_days = rnd((now - max(own)).total_seconds() / 86400) if own else None
         if review.get("submittedAt"):
-            later = [(t, who, kind) for t, who, kind in human if who != login and t > parse_ts(review["submittedAt"])]
-            merge_since = any(kind == "merge" for _, _, kind in later)
-            after = [(t, who) for t, who, kind in later if kind != "merge"]
+            rt = parse_ts(review["submittedAt"])
+            after = [(t, who) for t, who in answers if who != login and t > rt]
+            # Merge commits by others after the review among the commits read.
+            merge_since = any(m and who != login and t > rt for t, who, m in commits_read) \
+                and not any(not m and t > rt for t, _, m in commits_read)
             others = rnd((now - max(t for t, _ in after)).total_seconds() / 86400) if after else None
             by_author = [t for t, who in after if who == author]
             author_since = rnd((now - max(by_author)).total_seconds() / 86400) if by_author else None
-        own = [t for t, who, kind in human if who == login and kind != "merge"]
-        own_days = rnd((now - max(own)).total_seconds() / 86400) if own else None
+            # Compared on timestamps, not rounded days, so the move cannot flip
+            # between runs.
+            after_author = bool(by_author and own and max(own) > max(by_author))
         stand = standing.get(login) or {}
         reviewers.append({
             "login": login, "via": via, "pool": pool, "status": status,
@@ -309,6 +327,7 @@ def shape(node, fp_pool, mt_pool, now):
             "lastReviewDays": rnd(days(now, review["submittedAt"])) if review.get("submittedAt") else None,
             "othersActiveDays": others, "authorActiveDays": author_since,
             "requestedAt": since, "reRequested": re_requested, "mergeSinceReview": merge_since, "ownActiveDays": own_days,
+            "activeAfterAuthor": after_author,
             "statusDays": rnd(days(now, stand["submittedAt"])) if stand.get("submittedAt") else None,
             "dismissed": stand.get("state") == "DISMISSED",
         })
@@ -363,6 +382,12 @@ def whose_move(r, draft):
     anything it cannot tell from those is "unclear".
     """
     status, since = r["status"], r["authorActiveDays"]
+    if r["reviewed"] and r["requestedNow"] and r["reRequested"]:
+        # Approved, then GitHub asked them again (ruling, round 6). Awaiting
+        # still counts this row as approved (Reviewed = standing approval).
+        if draft:
+            return "author", "draft"
+        return "reviewer", "re-requested after their review"
     if r["reviewed"]:
         return "done", "approved"
     if draft:
@@ -378,23 +403,26 @@ def whose_move(r, draft):
             return "unclear", "commented; GitHub still lists them as requested"
         if status == "Changes requested":
             return "unclear", "changes requested; GitHub still lists them as requested"
+        if r["dismissed"]:
+            return "unclear", "review dismissed; GitHub still lists them as requested"
         return "unclear", "reviewed; GitHub still lists them as requested"
     if status == "Changes requested":
         if since is not None:
-            # They spoke again (e.g. a comment) after the author's latest activity.
-            if r["ownActiveDays"] is not None and r["ownActiveDays"] < since:
-                return "unclear", "author answered, then they commented again"
+            # Any non-merge activity by them (comment, review, own commit) after
+            # the author's latest activity: the data cannot say whose move it is.
+            if r["activeAfterAuthor"]:
+                return "unclear", "author answered, then this reviewer was active again"
             return "reviewer", "author active since their last review"
         if r["othersActiveDays"] is not None:
             return "unclear", "others active since their last review, author not"
         if r["mergeSinceReview"]:
-            return "unclear", "only a merge of the base branch since their review"
+            return "unclear", f"since their review, only merge commits among the last {COMMITS_READ} commits read"
         return "author", "nothing from anyone since their last review"
     if status == "Commented":
         if r["othersActiveDays"] is not None:
             return "unclear", "commented, not re-requested, PR active since"
         if r["mergeSinceReview"]:
-            return "unclear", "commented, not re-requested, only a merge of the base branch since"
+            return "unclear", f"commented, not re-requested; since then only merge commits among the last {COMMITS_READ} commits read"
         return "unclear", "commented, not re-requested, nothing since"
     return "unclear", "no standing review and not requested"
 
@@ -482,6 +510,7 @@ def people(prs, fp_pool, mt_pool):
                      "statusDays": r["statusDays"], "dismissed": r["dismissed"],
                      "requestedAt": r["requestedAt"], "reRequested": r["reRequested"],
                      "mergeSinceReview": r["mergeSinceReview"], "ownActiveDays": r["ownActiveDays"],
+                     "activeAfterAuthor": r["activeAfterAuthor"],
                      "move": r["move"], "moveWhy": r["moveWhy"]}
                     for n, r in sorted(rows.items(), key=order_key)],
         })

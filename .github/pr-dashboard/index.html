@@ -129,14 +129,14 @@
 <p class="sub">One row per human reviewer (AI reviewers are excluded). Expand a person to see each of their PRs: their review, whose move it is, and what is happening on the PR.</p>
 <p class="sub warn" id="poolsNote" hidden>The reviewer pools file (<code>.github/reviewer-pools.json</code>) could not be read, so everyone is listed under "Not in a pool".</p>
 <details class="legend"><summary>What do these columns mean?</summary><dl>
-  <dt>Awaiting</dt><dd>PRs on this person's queue that they have not approved.</dd>
+  <dt>Awaiting</dt><dd>PRs on this person's queue that they have not approved. An approver who is re-requested shows Next move Reviewer but is not counted as awaiting.</dd>
   <dt>Requested now</dt><dd>Awaiting PRs where GitHub lists them as a requested reviewer right now.</dd>
   <dt>Oldest / median wait</dt><dd>Days since their latest review request, over requested-now PRs that are not drafts.</dd>
   <dt>Auto / manual</dt><dd>Auto: named by the reviewer auto-assign comment. Manual: requested or reviewing some other way.</dd>
   <dt>Failing / conflicted</dt><dd>Awaiting PRs whose CI is failing or that have a merge conflict.</dd>
   <dt>Pull request</dt><dd>Expanded rows: title, author, age in days, stage, CI and merge state.</dd>
   <dt>Their review</dt><dd>This person's standing review and when (Not reviewed yet, Commented, Changes requested, Approved, Review dismissed), when they were requested ("re-requested" only when the request is later than their latest review), and auto-assigned or assigned manually. A yellow bar marks awaiting rows; grey rows are approved.</dd>
-  <dt>Next move</dt><dd>Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request. Author: draft, or changes requested and nobody active since. Unclear: the data cannot say (for example they commented and were not re-requested, or they commented while GitHub still lists them as requested, or only a merge of the base branch happened since). No action: they approved.</dd>
+  <dt>Next move</dt><dd>Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request. Author: draft, or changes requested and nobody active since. Unclear: the data cannot say (for example they commented and were not re-requested, or they commented while GitHub still lists them as requested, or only merge commits appear since among the last 10 commits read, or the author answered and then this reviewer was active again). No action: they approved and have not been re-requested since.</dd>
   <dt>On the PR</dt><dd>The other reviewers and their review, and the latest human activity: who (the author, a login, or "this reviewer"), what (opened, commit, merge commit, comment, review) and how long ago. For a commit the time is its commit date, not when it was pushed.</dd>
   <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved (a maintainer approved).</dd>
   <dt>CI pills</dt><dd>CI passing, CI failing, CI running, no CI: GitHub's check rollup for the head commit. CI failing (N): N unsuccessful checks (failed, timed out, cancelled, startup failure or action required, plus failed or errored status contexts). CI needs action (N): every unsuccessful check is waiting for someone to act (for example DCO); still counted as failing CI in the cards and filters.</dd>
@@ -202,9 +202,11 @@ function checksCell(p) {
   return h;
 }
 const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(L[p.stage])}</span>`;
+// Another reviewer's status, short; "re-requested" when GitHub asked them again after their latest review.
+const revLabel = r => (r.dismissed ? "dismissed" : STATUS[r.status][1]) + (r.reRequested ? ", re-requested" : "");
 function reviewerCell(p) {
   if (!p.reviewers.length) return `<span class="mute">none</span>`;
-  return p.reviewers.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${r.dismissed ? "dismissed" : STATUS[r.status][1]}</span>`).join("");
+  return p.reviewers.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${revLabel(r)}</span>`).join("");
 }
 const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Only part of this PR's ${esc(p.truncated.join(", "))} was read">partial data</span>` : "";
 
@@ -272,7 +274,7 @@ function requestText(r) {
     // "re-requested" only when the request is later than their latest review.
     if (r.waitDays == null) return "requested, date unknown";
     if (r.reRequested) return `re-requested${ago(r.waitDays)}`;
-    return `requested${ago(r.waitDays)}` + (r.lastReviewDays != null ? ", before their latest review" : "");
+    return `requested${ago(r.waitDays)}` + (r.lastReviewDays != null ? ", not after their latest review" : "");
   }
   return r.reviewed ? "" : "not re-requested";
 }
@@ -286,7 +288,7 @@ function lastActivity(p, login) {
 function othersText(p, login) {
   const os = p.reviewers.filter(o => o.login !== login);
   if (!os.length) return "no other reviewers";
-  return "others: " + os.map(o => `${esc(o.login)} <span class="${STATUS[o.status][0]}">${o.dismissed ? "dismissed" : STATUS[o.status][1]}</span>`).join(", ");
+  return "others: " + os.map(o => `${esc(o.login)} <span class="${STATUS[o.status][0]}">${revLabel(o)}</span>`).join(", ");
 }
 function personHtml(u) {
   const rows = u.prs.map(r => {
@@ -294,10 +296,10 @@ function personHtml(u) {
     const [scls, stxt] = reviewStatus(r);
     const req = requestText(r);
     const [mcls, mtxt] = MOVE[r.move];
-    return `<tr class="${r.reviewed ? "done" : "awaiting"}"><td class="num">${prLink(p)}</td>
+    return `<tr class="${r.move === "done" ? "done" : "awaiting"}"><td class="num">${prLink(p)}</td>
       <td class="pr-title">${esc(p.title)}${p.draft ? ' <span class="pill mute">draft</span>' : ""}${truncCell(p)}
         <div class="meta">by ${person(p.author, p.authorKind)} &middot; ${d1(p.ageDays)}d old &middot; ${stageCell(p)} ${checksCell(p)}</div></td>
-      <td data-l="Their review"><span class="sr">${r.reviewed ? "Approved, no action." : "Awaiting."} </span><span class="st ${scls}">${stxt}</span>
+      <td data-l="Their review"><span class="sr">${r.move === "done" ? "Approved, no action." : r.reviewed ? "Approved, then re-requested." : "Awaiting."} </span><span class="st ${scls}">${stxt}</span>
         <div class="why">${[req, r.via === "auto" ? "auto-assigned" : "assigned manually"].filter(Boolean).join(" &middot; ")}</div></td>
       <td data-l="Next move"><span class="pill ${mcls}">${mtxt}</span><div class="why">${esc(r.moveWhy)}</div></td>
       <td data-l="On the PR"><div class="why">${othersText(p, u.login)}</div><div class="why">last: ${lastActivity(p, u.login)}</div></td></tr>`;
