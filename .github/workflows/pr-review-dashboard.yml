@@ -1,0 +1,56 @@
+# PR Review Dashboard
+#
+# Builds a static page of the valkey-io/valkey-search review queue (PR age,
+# author, reviewers, per-person queues) and deploys it to GitHub Pages.
+# Data is always read from TARGET_REPO, never from the repo this runs in.
+# See .github/pr-dashboard/README.md.
+
+name: PR Review Dashboard
+
+on:
+  schedule:
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+  # Scheduled and manual runs only fire from the default branch; this push
+  # trigger lets the branch deploy the page before it reaches main.
+  push:
+    branches: [crew/pr-review-dashboard-v2]
+    paths: ['.github/pr-dashboard/**', '.github/workflows/pr-review-dashboard.yml']
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/pr-dashboard
+
+      - name: Generate page
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: valkey-io/valkey-search
+          BOARD_ISSUE: '1346'
+        run: python3 .github/pr-dashboard/generate.py --out _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
