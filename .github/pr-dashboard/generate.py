@@ -310,9 +310,10 @@ def shape(node, fp_pool, mt_pool, now):
         if review.get("submittedAt"):
             rt = parse_ts(review["submittedAt"])
             after = [(t, who) for t, who in answers if who != login and t > rt]
-            # Merge commits by others after the review among the commits read.
+            # Merge commits by others after the review among the commits read,
+            # and no non-merge commit by others ("others" = not this reviewer).
             merge_since = any(m and who != login and t > rt for t, who, m in commits_read) \
-                and not any(not m and t > rt for t, _, m in commits_read)
+                and not any(not m and who != login and t > rt for t, who, m in commits_read)
             others = rnd((now - max(t for t, _ in after)).total_seconds() / 86400) if after else None
             by_author = [t for t, who in after if who == author]
             author_since = rnd((now - max(by_author)).total_seconds() / 86400) if by_author else None
@@ -416,14 +417,14 @@ def whose_move(r, draft):
         if r["othersActiveDays"] is not None:
             return "unclear", "others active since their last review, author not"
         if r["mergeSinceReview"]:
-            return "unclear", f"since their review, only merge commits among the last {COMMITS_READ} commits read"
-        return "author", "nothing from anyone since their last review"
+            return "unclear", f"since their review, others added only merge commits (last {COMMITS_READ} commits read)"
+        return "author", "nothing from anyone else since their last review"
     if status == "Commented":
         if r["othersActiveDays"] is not None:
             return "unclear", "commented, not re-requested, PR active since"
         if r["mergeSinceReview"]:
-            return "unclear", f"commented, not re-requested; since then only merge commits among the last {COMMITS_READ} commits read"
-        return "unclear", "commented, not re-requested, nothing since"
+            return "unclear", f"commented, not re-requested; since then others added only merge commits (last {COMMITS_READ} commits read)"
+        return "unclear", "commented, not re-requested, nothing from others since"
     return "unclear", "no standing review and not requested"
 
 

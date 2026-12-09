@@ -243,10 +243,10 @@ class ShapeTest(unittest.TestCase):
             (dict(requested=[user("fp1")], reviews=cm), "unclear", "commented; GitHub still lists them as requested"),
             (dict(reviews=[review(user("fp1"), "APPROVED", "2026-12-01T00:00:00Z")], draft=True), "done", "approved"),
             (dict(reviews=cr(), committed="2026-12-05T00:00:00Z"), "reviewer", "author active since their last review"),
-            (dict(reviews=cr()), "author", "nothing from anyone since their last review"),
+            (dict(reviews=cr()), "author", "nothing from anyone else since their last review"),
             (dict(reviews=cr(), comments=[bob]), "unclear", "others active since their last review, author not"),
             (dict(reviews=cm, comments=[bob]), "unclear", "commented, not re-requested, PR active since"),
-            (dict(reviews=cm), "unclear", "commented, not re-requested, nothing since"),
+            (dict(reviews=cm), "unclear", "commented, not re-requested, nothing from others since"),
             (dict(reviews=[review(user("fp1"), "DISMISSED", "2026-12-01T00:00:00Z")]), "unclear",
              "no standing review and not requested"),
         ]
@@ -290,7 +290,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(p["lastHuman"], {"login": "alice", "kind": "merge", "isAuthor": True})
         self.assertEqual((p["lastHumanActivityAt"], p["idleDays"]), ("2026-11-21T00:00:00Z", 19.0))  # idle unchanged
         self.assertEqual((r["authorActiveDays"], r["othersActiveDays"], r["mergeSinceReview"]), (None, None, True))
-        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "since their review, only merge commits among the last 10 commits read"))
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "since their review, others added only merge commits (last 10 commits read)"))
         # The same commit with one parent is an answer.
         r = self.shape(node(parents=1, **kw))["reviewers"][0]
         self.assertEqual((r["authorActiveDays"], r["move"]), (19.0, "reviewer"))
@@ -301,7 +301,7 @@ class ShapeTest(unittest.TestCase):
         # Commented, only a merge since.
         cm = [review(user("fp1"), "COMMENTED", "2026-11-19T00:00:00Z")]
         r = self.shape(node(parents=2, reviews=cm, committed="2026-11-21T00:00:00Z"))["reviewers"][0]
-        self.assertEqual(r["moveWhy"], "commented, not re-requested; since then only merge commits among the last 10 commits read")
+        self.assertEqual(r["moveWhy"], "commented, not re-requested; since then others added only merge commits (last 10 commits read)")
 
     def test_reviewer_spoke_after_author_answer(self):
         # #1744-like: changes requested, author replies in a review, reviewer comments again later.
@@ -580,12 +580,38 @@ class RoundSixTest(unittest.TestCase):
         recent = [("2026-11-10T00:00:00Z", "alice", 1), ("2026-11-20T00:00:00Z", "alice", 2), ("2026-11-21T00:00:00Z", "bob", 2)]
         r = self.row(reviews=cr, committed="2026-11-21T00:00:00Z", parents=2, recent=recent)["reviewers"][0]
         self.assertEqual((r["authorActiveDays"], r["othersActiveDays"], r["mergeSinceReview"]), (None, None, True))
-        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "since their review, only merge commits among the last 10 commits read"))
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "since their review, others added only merge commits (last 10 commits read)"))
         # A reviewer's own non-merge commit after the review means it is not "only merges".
         recent.append(("2026-11-22T00:00:00Z", "fp1", 1))
+        # The reviewer's own non-merge commit does not hide the others' merges.
         r = self.row(reviews=cr, committed="2026-11-22T00:00:00Z", recent=recent)["reviewers"][0]
-        self.assertFalse(r["mergeSinceReview"])
-        self.assertEqual(r["move"], "author")
+        self.assertTrue(r["mergeSinceReview"])
+        self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "since their review, others added only merge commits (last 10 commits read)"))
+
+    def test_round7_others_axis_wording(self):
+        cr = [review(user("fp1"), "CHANGES_REQUESTED", "2026-11-19T00:00:00Z")]
+        cm = [review(user("fp1"), "COMMENTED", "2026-11-19T00:00:00Z")]
+        own_c = {"author": user("fp1"), "body": "", "createdAt": "2026-11-25T00:00:00Z"}
+        # Reviewer's own later comment, nobody else.
+        for rv, want in ((cr, ("author", "nothing from anyone else since their last review")),
+                         (cm, ("unclear", "commented, not re-requested, nothing from others since"))):
+            p = self.row(reviews=rv, comments=[own_c])
+            r = p["reviewers"][0]
+            self.assertEqual((r["move"], r["moveWhy"]), want)
+            self.assertEqual(p["lastHuman"]["login"], "fp1")  # the last-activity line names this reviewer
+        # Reviewer's own non-merge commit, then the author's merge.
+        recent = [("2026-11-20T00:00:00Z", "fp1", 1), ("2026-11-21T00:00:00Z", "alice", 2)]
+        for rv, want in ((cr, ("unclear", "since their review, others added only merge commits (last 10 commits read)")), (cm, ("unclear", "commented, not re-requested; since then others added only merge commits (last 10 commits read)"))):
+            r = self.row(reviews=rv, committed="2026-11-21T00:00:00Z", commit_author="alice", parents=2,
+                         recent=recent)["reviewers"][0]
+            self.assertEqual((r["mergeSinceReview"], r["move"], r["moveWhy"]), (True,) + want)
+        # Reviewer's own merge is the only later commit: nobody else was active.
+        recent = [("2026-11-10T00:00:00Z", "alice", 1), ("2026-11-21T00:00:00Z", "fp1", 2)]
+        for rv, want in ((cr, ("author", "nothing from anyone else since their last review")),
+                         (cm, ("unclear", "commented, not re-requested, nothing from others since"))):
+            r = self.row(reviews=rv, committed="2026-11-21T00:00:00Z", commit_author="fp1", parents=2,
+                         recent=recent)["reviewers"][0]
+            self.assertEqual((r["mergeSinceReview"], r["move"], r["moveWhy"]), (False,) + want)
 
     def test_after_author_uses_timestamps_not_rounded_days(self):
         # Reviewer comment 65 minutes after the author's commit: Unclear at every generation time.
@@ -616,7 +642,7 @@ class RoundSixTest(unittest.TestCase):
     def test_merge_reason_does_not_name_a_branch(self):
         cr = [review(user("fp1"), "CHANGES_REQUESTED", "2026-11-19T00:00:00Z")]
         r = g.shape(node(reviews=cr, committed="2026-11-21T00:00:00Z", parents=2), FP, MT, NOW)["reviewers"][0]
-        self.assertEqual(r["moveWhy"], "since their review, only merge commits among the last 10 commits read")
+        self.assertEqual(r["moveWhy"], "since their review, others added only merge commits (last 10 commits read)")
 
     def test_dismissed_and_still_requested_says_dismissed(self):
         r = self.row(requested=[user("fp1")], reviews=[review(user("fp1"), "DISMISSED", self.AP)],
@@ -670,14 +696,17 @@ class RenderTest(unittest.TestCase):
         for label in ("CI passing", "CI failing", "CI running", "no CI", "merge conflict", "merge check pending",
                       "Not reviewed yet", "Next move", "On the PR", "What do these columns mean?", "No action",
                       "assigned manually", "not after their latest review", "unsuccessful checks", ", re-requested",
-                      "No action: they approved and have not been re-requested since", "among the last 10 commits read",
+                      "No action: they approved and have not been re-requested since", "others added only merge commits since (last 10 commits read)",
+                      "A yellow bar marks rows that are awaiting this person, and an approver who was re-requested; grey rows are approved with nothing more asked of them.",
+                      "changes requested and nobody else active since",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action", "(this reviewer)",
                       "merge commit by", "not when it was pushed",
                       "Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request.",
                       "Within each panel, categories do not overlap: every PR is in one stage and one idle range."):
             self.assertIn(label, page)
         for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
-                    "they commented again", 'stage and idle panels below do not overlap', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
+                    "they commented again", "nothing from anyone since", 'nothing since"', "yellow bar marks awaiting rows",
+                    "only merge commits among", 'stage and idle panels below do not overlap', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
             self.assertNotIn(old, page)
         # Every whose-move value the generator can emit has a label on the page.
         for who in ("reviewer", "author", "unclear", "done"):
