@@ -1,11 +1,13 @@
 """Stdlib tests for generate.py: python3 -m unittest discover -s .github/pr-dashboard/tests"""
 
+import io
 import json
 import os
 import re
 import sys
 import unittest
-import urllib.parse
+import urllib.error
+from contextlib import redirect_stderr
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -46,66 +48,18 @@ def node(number=1, author="alice", draft=False, requested=(), reviews=(), commen
     }
 
 
-def state(**kw):
-    s = {"priority": {}, "stage": {}, "reviewed": {}, "claims": {}}
-    s.update(kw)
-    return s
-
-
-def auto_comment(fp=None, mt=None, at="2026-11-01T01:00:00Z"):
+def auto_comment(fp=None, mt=None, at="2026-11-01T01:00:00Z", author=None, association="NONE"):
     body = ""
     if fp:
         body += f"**First Pass Reviewer: @{fp}**\n"
     if mt:
         body += f"**Maintainer Reviewer: @{mt}**\n"
-    return {"author": bot("valkey-bot"), "body": body, "createdAt": at}
-
-
-def board_body(st, encode=True):
-    payload = json.dumps(st)
-    if encode:
-        payload = urllib.parse.quote(payload)
-    return f"# Board\n_Last run: **2026-12-09 21:00 UTC**._\n<!--BOARD_STATE\n{payload}\nBOARD_STATE-->"
-
-
-class BoardStateTest(unittest.TestCase):
-    def test_parses_encoded_and_raw(self):
-        st = {"priority": {"5": 2}, "stage": {}, "reviewed": {"5": {"fp1": True}}, "claims": {"5": ["x"]}}
-        for enc in (True, False):
-            out, run, warn = g.parse_board(board_body(st, enc))
-            self.assertEqual(out["priority"], {"5": 2})
-            self.assertEqual(out["claims"], {"5": ["x"]})
-            self.assertEqual(run, "2026-12-09 21:00 UTC")
-            self.assertEqual(warn, [])
-
-    def test_last_marker_wins(self):
-        body = "<!--BOARD_STATE junk BOARD_STATE-->\n" + board_body({"priority": {"1": 1}})
-        self.assertEqual(g.parse_board(body)[0]["priority"], {"1": 1})
-
-    def test_missing_state_fails_closed(self):
-        with self.assertRaises(g.BoardStateError):
-            g.parse_board("# Board without state")
-
-    def test_invalid_json_fails_closed(self):
-        with self.assertRaises(g.BoardStateError):
-            g.parse_board("<!--BOARD_STATE {not json BOARD_STATE-->")
-
-    def test_non_object_fails_closed(self):
-        for payload in ("[1,2]", "42", '{"priority": []}', '{"claims": {"1": "x"}}', '{"reviewed": {"1": 3}}'):
-            with self.assertRaises(g.BoardStateError, msg=payload):
-                g.parse_board(f"<!--BOARD_STATE {payload} BOARD_STATE-->")
-
-    def test_bad_domains_become_unset(self):
-        out, _, warn = g.parse_board(board_body({"priority": {"1": 7, "2": None, "3": "P1"},
-                                                 "stage": {"1": "bogus", "2": "approved"}}))
-        self.assertEqual(out["priority"], {"1": None, "2": None, "3": None})
-        self.assertEqual(out["stage"], {"2": "approved"})
-        self.assertEqual(len(warn), 3)
+    return {"author": author or bot("github-actions"), "authorAssociation": association, "body": body, "createdAt": at}
 
 
 class ShapeTest(unittest.TestCase):
-    def shape(self, n, st=None):
-        return g.shape(n, FP, MT, st or state(), NOW)
+    def shape(self, n):
+        return g.shape(n, FP, MT, NOW)
 
     def test_bots_excluded_by_typename_and_stem(self):
         n = node(requested=[bot("copilot"), user("fp1")],
@@ -155,16 +109,58 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(r["lastReviewDays"], 9.0)
         self.assertFalse(r["reviewed"])
 
-    def test_latest_review_wins_and_manual_reviewed(self):
-        n = node(number=7, reviews=[review(user("mt1"), "CHANGES_REQUESTED", "2026-11-02T00:00:00Z"),
-                                    review(user("mt1"), "APPROVED", "2026-11-03T00:00:00Z"),
-                                    review(user("fp1"), "COMMENTED", "2026-11-03T00:00:00Z")])
-        p = self.shape(n, state(reviewed={"7": {"fp1": True}}))
-        r = {x["login"]: x for x in p["reviewers"]}
+    def test_latest_review_wins(self):
+        n = node(reviews=[review(user("mt1"), "CHANGES_REQUESTED", "2026-11-02T00:00:00Z"),
+                          review(user("mt1"), "APPROVED", "2026-11-03T00:00:00Z"),
+                          review(user("fp1"), "COMMENTED", "2026-11-03T00:00:00Z")])
+        r = {x["login"]: x for x in self.shape(n)["reviewers"]}
         self.assertEqual(r["mt1"]["status"], "Approved")
         self.assertTrue(r["mt1"]["reviewed"])
-        self.assertTrue(r["fp1"]["reviewed"])
-        self.assertEqual(p["manualReviewed"], ["fp1"])
+        self.assertEqual(r["fp1"]["status"], "Commented")
+        self.assertFalse(r["fp1"]["reviewed"])
+
+    def test_comment_after_approval_keeps_approval(self):
+        n = node(reviews=[review(user("mt1"), "APPROVED", "2026-11-03T00:00:00Z"),
+                          review(user("mt1"), "COMMENTED", "2026-11-05T00:00:00Z")])
+        p = self.shape(n)
+        r = p["reviewers"][0]
+        self.assertEqual((r["status"], r["reviewed"]), ("Approved", True))
+        self.assertEqual(r["lastReviewDays"], 35.0)  # the comment (Nov 5) is still the latest review
+        self.assertEqual(p["stage"], "approved")
+
+    def test_later_changes_request_replaces_approval(self):
+        n = node(reviews=[review(user("mt1"), "APPROVED", "2026-11-03T00:00:00Z"),
+                          review(user("mt1"), "CHANGES_REQUESTED", "2026-11-04T00:00:00Z"),
+                          review(user("mt1"), "COMMENTED", "2026-11-05T00:00:00Z")])
+        r = self.shape(n)["reviewers"][0]
+        self.assertEqual((r["status"], r["reviewed"]), ("Changes requested", False))
+
+    def test_dismissed_approval_is_not_reviewed(self):
+        n = node(reviews=[review(user("mt1"), "DISMISSED", "2026-11-03T00:00:00Z"),
+                          review(user("mt1"), "COMMENTED", "2026-11-05T00:00:00Z")])
+        r = self.shape(n)["reviewers"][0]
+        self.assertEqual((r["status"], r["reviewed"]), ("Pending", False))
+
+    def test_auto_comment_needs_trusted_author(self):
+        rv = [review(user("outsider"), "APPROVED", "2026-11-02T00:00:00Z")]
+        forged = auto_comment(mt="outsider", author=user("mallory"), association="NONE")
+        for assoc in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", None):
+            p = self.shape(node(reviews=rv, comments=[dict(forged, authorAssociation=assoc)]))
+            r = p["reviewers"][0]
+            self.assertEqual((r["via"], r["pool"], p["stage"]), ("manual", "other", "review"), assoc)
+        for assoc in ("OWNER", "MEMBER", "COLLABORATOR"):
+            p = self.shape(node(reviews=rv, comments=[dict(forged, authorAssociation=assoc)]))
+            r = p["reviewers"][0]
+            self.assertEqual((r["via"], r["pool"], p["stage"]), ("auto", "maintainer", "approved"), assoc)
+        # A GraphQL Bot counts whatever its association.
+        p = self.shape(node(reviews=rv, comments=[auto_comment(mt="outsider", association="NONE")]))
+        self.assertEqual(p["reviewers"][0]["via"], "auto")
+
+    def test_forged_comment_gives_no_wait_fallback(self):
+        n = node(requested=[user("fp2")],
+                 comments=[auto_comment(fp="fp2", author=user("mallory"), association="NONE")])
+        r = self.shape(n)["reviewers"][0]
+        self.assertEqual((r["via"], r["waitDays"]), ("manual", None))
 
     def test_stage_precedence(self):
         rv = lambda who, st: review(user(who), st, "2026-11-02T00:00:00Z")
@@ -178,7 +174,6 @@ class ShapeTest(unittest.TestCase):
         ]
         for kw, want in cases:
             self.assertEqual(self.shape(node(**kw))["stage"], want, kw)
-        self.assertEqual(self.shape(node(number=3), state(stage={"3": "approved"}))["stage"], "approved")
 
     def test_checks_and_mergeable(self):
         self.assertEqual(self.shape(node(rollup="ERROR"))["checks"], "fail")
@@ -196,11 +191,19 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(p["lastHumanActivityAt"], "2026-11-20T00:00:00Z")
         self.assertEqual(p["idleDays"], 20.0)
         self.assertEqual(p["updatedDays"], 0.0)
-        self.assertFalse(p["boardStale"])
 
-    def test_board_stale_uses_floor(self):
-        self.assertTrue(self.shape(node(updated="2026-12-02T23:00:00Z"))["boardStale"])  # 7.04 days
-        self.assertFalse(self.shape(node(updated="2026-12-03T01:00:00Z"))["boardStale"])  # 6.96 days
+    def test_idle_never_exceeds_age(self):
+        # Head commit made long before the PR was opened, and no other activity.
+        p = self.shape(node(created="2026-11-20T00:00:00Z", committed="2026-09-01T00:00:00Z"))
+        self.assertEqual(p["lastHumanActivityAt"], "2026-11-20T00:00:00Z")
+        self.assertEqual((p["ageDays"], p["idleDays"]), (20.0, 20.0))
+
+    def test_idle_buckets_compare_unrounded(self):
+        # 7.04 and 6.96 days both round to 7.0; only the first is over 7.
+        prs = [self.shape(node(number=n, created=c, committed=c))
+               for n, c in ((1, "2026-12-02T23:00:00Z"), (2, "2026-12-03T01:00:00Z"))]
+        self.assertEqual([p["idleDays"] for p in prs], [7.0, 7.0])
+        self.assertEqual(g.summarize(prs, NOW)["idleHuman"][">7d"], 1)
 
     def test_truncation_flagged(self):
         p = self.shape(node(totals={"req": 31, "reviews": 101, "comments": 101, "events": 101}))
@@ -209,23 +212,84 @@ class ShapeTest(unittest.TestCase):
 
 
 class PeopleTest(unittest.TestCase):
-    def test_claims_and_reviewed_match_board(self):
-        st = state(claims={"1": ["mt2"], "2": ["mt2"]}, reviewed={"1": {"mt2": True}})
-        prs = [g.shape(node(number=1), FP, MT, st, NOW), g.shape(node(number=2), FP, MT, st, NOW)]
-        u = {x["login"]: x for x in g.people(prs, sorted(FP), sorted(MT))}["mt2"]
-        self.assertEqual((u["total"], u["awaiting"], u["claimed"]), (2, 1, 2))
-        self.assertEqual((u["auto"], u["manual"], u["requestedNow"]), (0, 0, 0))
-        self.assertIsNone(u["oldestWait"])  # a claim has no timestamp
-
     def test_waits_only_over_requested_rows(self):
         n1 = node(number=1, requested=[user("fp1")], events=[(user("fp1"), "2026-11-30T00:00:00Z")])
         n2 = node(number=2, reviews=[review(user("fp1"), "COMMENTED", "2026-12-01T00:00:00Z")])
         n3 = node(number=3, reviews=[review(user("fp1"), "APPROVED", "2026-12-01T00:00:00Z")])
-        prs = [g.shape(n, FP, MT, state(), NOW) for n in (n1, n2, n3)]
+        prs = [g.shape(n, FP, MT, NOW) for n in (n1, n2, n3)]
         u = g.people(prs, sorted(FP), sorted(MT))[0]
         self.assertEqual((u["total"], u["awaiting"], u["requestedNow"]), (3, 2, 1))
         self.assertEqual((u["oldestWait"], u["medianWait"]), (10.0, 10.0))
         self.assertEqual([r["number"] for r in u["prs"]], [1, 2, 3])  # requested, not re-requested, reviewed
+
+    def test_drafts_left_out_of_waits(self):
+        n1 = node(number=1, requested=[user("fp1")], events=[(user("fp1"), "2026-11-30T00:00:00Z")])
+        n2 = node(number=2, draft=True, requested=[user("fp1")], events=[(user("fp1"), "2026-09-01T00:00:00Z")])
+        n3 = node(number=3, draft=True, requested=[user("fp1")])  # no request date, but a draft
+        prs = [g.shape(n, FP, MT, NOW) for n in (n1, n2, n3)]
+        u = g.people(prs, sorted(FP), sorted(MT))[0]
+        self.assertEqual((u["awaiting"], u["requestedNow"]), (3, 3))  # drafts still on the queue
+        self.assertEqual((u["oldestWait"], u["medianWait"], u["unknownWait"]), (10.0, 10.0, 0))
+
+    def test_no_pools_puts_everyone_outside_a_pool(self):
+        prs = [g.shape(node(requested=[user("fp1"), user("mt1")]), set(), set(), NOW)]
+        self.assertEqual({u["pool"] for u in g.people(prs, [], [])}, {"other"})
+
+
+class PoolsTest(unittest.TestCase):
+    def fetch(self, result):
+        orig = g.request
+
+        def fake(url, token, body=None, attempts=3):
+            self.assertIn("/contents/.github/reviewer-pools.json", url)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        g.request = fake
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                return g.fetch_pools("t", "o", "r"), err.getvalue()
+        finally:
+            g.request = orig
+
+    @staticmethod
+    def content(obj):
+        raw = obj if isinstance(obj, str) else json.dumps(obj)
+        return {"content": __import__("base64").b64encode(raw.encode()).decode()}
+
+    def test_reads_pools(self):
+        out, err = self.fetch(self.content({"firstPass": ["a", ""], "maintainers": ["b"]}))
+        self.assertEqual((out, err), ((["a"], ["b"]), ""))
+
+    def test_missing_or_unreadable_falls_back(self):
+        missing = urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
+        for result in (missing, urllib.error.URLError("down"), TimeoutError("slow"), {}, {"content": "!!"},
+                       self.content("not json"), self.content([1]), self.content({"firstPass": "a"}),
+                       self.content({"maintainers": [{"login": "x"}]})):
+            out, err = self.fetch(result)
+            self.assertIsNone(out, result)
+            self.assertIn("warning: reviewer pools unavailable", err)
+
+    def test_build_marks_pools_missing(self):
+        orig = (g.fetch_pools, g.fetch_prs)
+        g.fetch_pools = lambda *a: None
+        g.fetch_prs = lambda *a: [node(requested=[user("fp1")])]
+        try:
+            data = g.build("t", "o", "r", NOW)
+        finally:
+            g.fetch_pools, g.fetch_prs = orig
+        self.assertTrue(data["poolsMissing"])
+        self.assertEqual([u["pool"] for u in data["people"]], ["other"])
+
+
+class IndependenceTest(unittest.TestCase):
+    def test_no_issue_reads(self):
+        with open(os.path.join(g.HERE, "generate.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("/issues", src)
+        self.assertNotIn("BOARD", src)
+        self.assertNotIn("1346", src)
 
 
 class RenderTest(unittest.TestCase):

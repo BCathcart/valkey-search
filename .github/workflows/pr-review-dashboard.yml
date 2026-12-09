@@ -28,11 +28,14 @@ jobs:
   build:
     # Runs upstream and in the trial fork only, so other forks with Actions
     # enabled do not try to deploy Pages every 20 minutes.
+    # REMOVE BEFORE UPSTREAM PR: the BCathcart/valkey-search clause is for the fork trial.
     if: github.repository == 'valkey-io/valkey-search' || github.repository == 'BCathcart/valkey-search'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
+      issues: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -45,7 +48,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_REPO: valkey-io/valkey-search
-          BOARD_ISSUE: '1346'
         run: python3 .github/pr-dashboard/generate.py --out _site
 
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1

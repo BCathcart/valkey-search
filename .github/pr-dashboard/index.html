@@ -8,12 +8,12 @@
 <style>
   :root {
     --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --card: #f6f8fa;
-    --link: #0969da; --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --info: #8250df; --p4: #0550ae;
+    --link: #0969da; --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --info: #8250df;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --card: #151b23;
-      --link: #4493f8; --ok: #3fb950; --bad: #f85149; --warn: #d29922; --info: #ab7df8; --p4: #79c0ff;
+      --link: #4493f8; --ok: #3fb950; --bad: #f85149; --warn: #d29922; --info: #ab7df8;
     }
   }
   * { box-sizing: border-box; }
@@ -92,23 +92,22 @@
 
 <div class="cards" id="cards"></div>
 <div class="row">
-  <div class="panel"><h3>PRs by priority (from the triage board)</h3><div id="pri"></div></div>
   <div class="panel"><h3>PRs by stage</h3><div id="stages"></div></div>
   <div class="panel"><h3>Idle (human activity)</h3><div id="idle"></div><p class="note" id="idleNote"></p></div>
 </div>
 
 <h2>Reviewer queues</h2>
-<p class="sub">Awaiting = on the person's queue and not yet Reviewed (approved on GitHub, or marked <code>/reviewed</code> on the board).
+<p class="sub">Awaiting = on the person's queue and not yet Reviewed (their standing review on GitHub is an approval).
   Requested now = awaiting rows where GitHub currently lists them as a requested reviewer. Wait = days since their latest review request,
-  counted for requested-now rows only; a person who reviewed and was not re-requested shows when they last reviewed instead.
-  AI reviewers are excluded. Expand a person to see their PRs.</p>
+  counted for requested-now rows only and leaving drafts out of oldest and median; a person who reviewed and was not re-requested shows
+  when they last reviewed instead, and when the PR has had activity since. AI reviewers are excluded. Expand a person to see their PRs.</p>
+<p class="sub warn" id="poolsNote" hidden>The reviewer pools file (<code>.github/reviewer-pools.json</code>) could not be read, so everyone is listed under "Not in a pool".</p>
 <div class="people-head" aria-hidden="true"><div>Reviewer</div><div>Awaiting</div><div>Requested now</div><div>Oldest wait</div><div>Median wait</div><div>Auto</div><div>Manual</div><div>Failing / conflicted (awaiting)</div></div>
 <div id="people"></div>
 
 <h2>All open PRs</h2>
 <div class="filters">
   <input type="search" id="q" aria-label="Filter PRs by number, title, author or reviewer" placeholder="Filter: #number, title, author or reviewer">
-  <select id="fPri" aria-label="Priority"><option value="">Any priority</option><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option value="unset">Unset</option></select>
   <select id="fStage" aria-label="Stage"><option value="">Any stage</option></select>
   <select id="fChecks" aria-label="Checks"><option value="">Any checks</option><option value="pass">Passing</option><option value="fail">Failing</option><option value="pending">Running</option><option value="none">Not reported</option><option value="conflict">Merge conflict</option></select>
   <label><input type="checkbox" id="fDraft" checked> include drafts</label>
@@ -123,7 +122,6 @@
     <th class="num" data-k="idleSort"><button type="button">Idle (d)</button></th>
     <th data-k="reviewersText"><button type="button">Reviewers</button></th>
     <th data-k="checksRank"><button type="button">Checks</button></th>
-    <th data-k="priorityRank"><button type="button">Priority</button></th>
     <th data-k="stageRank"><button type="button">Stage</button></th>
   </tr></thead>
   <tbody></tbody>
@@ -152,8 +150,7 @@ function checksCell(p) {
   else if (p.mergeable === "UNKNOWN") h += `<span class="pill mute">merge pending</span>`;
   return h;
 }
-const priCell = p => p.priority ? `<span class="pill ${p.priority === 1 ? "bad" : p.priority === 2 ? "warn" : "mute"}">P${p.priority}</span>` : `<span class="mute">-</span>`;
-const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(L[p.stage])}${p.stageOverride ? " (set)" : ""}</span>`;
+const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(L[p.stage])}</span>`;
 function reviewerCell(p) {
   if (!p.reviewers.length) return `<span class="mute">none</span>`;
   return p.reviewers.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${STATUS[r.status][1]}</span>`).join("");
@@ -163,8 +160,8 @@ const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Onl
 // Header, freshness and top-level stats.
 const S = DATA.summary;
 $("sub").innerHTML = `Open pull requests in <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>.
-  Generated ${esc(DATA.generatedAt)} (<span id="ago"></span>). Priority, stage overrides, claims and <code>/reviewed</code> marks come from the
-  <a href="https://github.com/${esc(DATA.repo)}/issues/${DATA.boardIssue}">Reviewer Triage Board</a> (board last run ${esc(DATA.boardLastRun || "unknown")}).`;
+  Generated ${esc(DATA.generatedAt)} (<span id="ago"></span>) from GitHub's pull request data.`;
+$("poolsNote").hidden = !DATA.poolsMissing;
 function freshness() {
   const mins = Math.max(0, Math.round((Date.now() - Date.parse(DATA.generatedAtIso)) / 60000));
   $("ago").textContent = mins < 60 ? `${mins} min ago` : `${Math.floor(mins / 60)} h ${mins % 60} min ago`;
@@ -196,27 +193,25 @@ function bars(el, entries) {
     <div class="track"><div class="fill" style="width:${100 * n / total}%;background:var(--${color})"></div></div>
     <div class="n">${n}</div></div>`).join("");
 }
-bars("pri", [["P1", S.priority.P1, "bad"], ["P2", S.priority.P2, "warn"], ["P3", S.priority.P3, "info"],
-             ["P4", S.priority.P4, "p4"], ["Unset", S.priority.unset, "muted"]]);
 bars("stages", STAGE_ORDER.map((k, i) => [L[k], S.stages[k], ["muted", "info", "bad", "warn", "ok"][i]]));
 bars("idle", Object.entries(S.idleHuman).map(([k, n], i) => [`over ${k.slice(1)}`, n, ["warn", "warn", "bad"][i]]));
-$("idleNote").textContent = `Days since the latest non-bot review, non-bot comment or head commit. `
-  + `The board's "stale" badge uses GitHub's updatedAt, which bots also move: ${S.boardStale} PRs not updated in 7+ days.`;
+$("idleNote").textContent = "Days since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.";
 
 // Reviewer queues.
-function waitCell(r) {
+function waitCell(r, p) {
   if (r.reviewed) return `<span class="mute">-</span>`;
   if (r.requestedNow) return r.waitDays == null ? `<span class="mute">unknown</span>` : d1(r.waitDays);
-  if (r.lastReviewDays != null) return `<span class="mute">reviewed ${d1(r.lastReviewDays)}d ago, not re-requested</span>`;
-  return `<span class="mute">claimed, no date</span>`;
+  if (r.lastReviewDays == null) return `<span class="mute">-</span>`;
+  // Idle counts the review itself, so a smaller idle means human activity after it.
+  const since = p.idleDays < r.lastReviewDays ? `, PR active ${d1(p.idleDays)}d ago` : "";
+  return `<span class="mute">reviewed ${d1(r.lastReviewDays)}d ago, not re-requested${since}</span>`;
 }
 function personHtml(u) {
   const rows = u.prs.map(r => {
     const p = prByNum[r.number];
-    const how = (r.via === "claim" ? "claimed" : r.via) + (r.claim && r.via !== "claim" ? " + claimed" : "");
     return `<tr><td class="num">${prLink(p)}</td><td class="pr-title">${esc(p.title)}${p.draft ? ' <span class="pill mute">draft</span>' : ""}${truncCell(p)}</td>
-      <td>${person(p.author, p.authorKind)}</td><td class="num">${d1(p.ageDays)}</td><td class="num">${waitCell(r)}</td>
-      <td>${how}</td><td>${checksCell(p)}</td><td>${priCell(p)}</td>
+      <td>${person(p.author, p.authorKind)}</td><td class="num">${d1(p.ageDays)}</td><td class="num">${waitCell(r, p)}</td>
+      <td>${r.via}</td><td>${checksCell(p)}</td>
       <td><span class="pill ${STATUS[r.status][0]}">${STATUS[r.status][1]}</span></td>
       <td>${r.reviewed ? '<span class="pill ok">reviewed</span>' : '<span class="pill warn">awaiting</span>'}</td></tr>`;
   }).join("");
@@ -232,9 +227,9 @@ function personHtml(u) {
       ${stat("failing / conflicted", u.unhealthy, u.unhealthy ? "bad" : "")}
     </summary><div class="inner">
       <p><a href="https://github.com/${esc(DATA.repo)}/pulls?q=${encodeURIComponent("is:open is:pr review-requested:" + u.login)}">Open ${esc(u.login)}'s review requests on GitHub</a>
-        (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${u.total} PRs on the board${u.claimed ? `, ${u.claimed} claimed` : ""}</p>
+        (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${u.total} PRs on their queue</p>
       <div class="wrap"><table><thead><tr><th class="num">PR</th><th>Title</th><th>Author</th><th class="num">Age (d)</th><th class="num">Waiting (d)</th>
-        <th>How</th><th>Checks</th><th>Priority</th><th>Their review</th><th>Reviewed</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <th>How</th><th>Checks</th><th>Their review</th><th>Reviewed</th></tr></thead><tbody>${rows}</tbody></table></div>
     </div></details>`;
 }
 const POOL_TITLE = {"first-pass": "First-pass pool", maintainer: "Maintainer pool", other: "Not in a pool"};
@@ -247,7 +242,6 @@ $("people").innerHTML = ["first-pass", "maintainer", "other"].map(pool => {
 for (const p of DATA.prs) {
   p.reviewersText = p.reviewers.map(r => r.login).join(" ").toLowerCase();
   p.checksRank = {fail: 0, pending: 1, none: 2, pass: 3}[p.checks] - (p.conflict ? 0.5 : 0);
-  p.priorityRank = p.priority || 5;
   p.stageRank = STAGE_ORDER.indexOf(p.stage);
   p.idleSort = p.idleDays ?? -1;
 }
@@ -258,10 +252,9 @@ function render() {
   const raw = $("q").value.trim().toLowerCase();
   const numOnly = raw.startsWith("#");
   const q = numOnly ? raw.slice(1) : raw;
-  const fPri = $("fPri").value, fStage = $("fStage").value, fChecks = $("fChecks").value, drafts = $("fDraft").checked;
+  const fStage = $("fStage").value, fChecks = $("fChecks").value, drafts = $("fDraft").checked;
   const rows = DATA.prs.filter(p =>
     (drafts || !p.draft) &&
-    (!fPri || (fPri === "unset" ? !p.priority : "P" + p.priority === fPri)) &&
     (!fStage || p.stage === fStage) &&
     (!fChecks || (fChecks === "conflict" ? p.conflict : p.checks === fChecks)) &&
     (!q || String(p.number).startsWith(q) || (!numOnly && (p.title.toLowerCase().includes(q) ||
@@ -273,8 +266,8 @@ function render() {
   document.querySelector("#prs tbody").innerHTML = rows.length ? rows.map(p => `<tr>
     <td class="num">${prLink(p)}</td><td class="pr-title">${esc(p.title)}${truncCell(p)}</td><td>${person(p.author, p.authorKind)}</td>
     <td class="num">${d1(p.ageDays)}</td><td class="num">${d1(p.idleDays)}</td><td>${reviewerCell(p)}</td>
-    <td>${checksCell(p)}</td><td>${priCell(p)}</td><td>${stageCell(p)}</td></tr>`).join("")
-    : `<tr><td colspan="9" class="mute">No PRs match these filters.</td></tr>`;
+    <td>${checksCell(p)}</td><td>${stageCell(p)}</td></tr>`).join("")
+    : `<tr><td colspan="8" class="mute">No PRs match these filters.</td></tr>`;
   $("count").textContent = `${rows.length} of ${DATA.prs.length} PRs`;
   for (const th of heads) {
     if (th.dataset.k === sortKey) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
@@ -288,9 +281,9 @@ for (const th of heads) {
     render();
   });
 }
-["q", "fPri", "fStage", "fChecks", "fDraft"].forEach(id => $(id).addEventListener("input", render));
+["q", "fStage", "fChecks", "fDraft"].forEach(id => $(id).addEventListener("input", render));
 render();
-$("foot").innerHTML = `Age = days since the PR was opened. Idle = days since the latest non-bot review, non-bot comment or head commit.
+$("foot").innerHTML = `Age = days since the PR was opened. Idle = days since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
   ${S.truncated ? `${S.truncated} PRs have more data than one query reads and are marked "partial data". ` : ""}
   Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="data.json">data.json</a>.`;
 </script>
