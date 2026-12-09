@@ -1,0 +1,59 @@
+# PR Review-Queue Dashboard → GitHub Pages
+#
+# Regenerates a static dashboard of valkey-io/valkey-search's open-PR review
+# queue and deploys it to this repo's GitHub Pages site with the official Pages
+# actions. Data is read from the UPSTREAM repo (public, via GITHUB_TOKEN); this
+# fork's own PRs are never read.
+#
+# Scheduled runs only fire on the repository's DEFAULT branch, so this workflow
+# must live on the fork's default branch (main) to refresh on its own. From a
+# feature branch, trigger it manually once with "Run workflow" (workflow_dispatch).
+#
+# One-time setup: Settings → Pages → Build and deployment → Source = GitHub Actions.
+
+name: PR Review Dashboard
+
+on:
+  schedule:
+    - cron: '*/20 * * * *'   # every 20 min
+  workflow_dispatch:
+
+# Read upstream PRs with the token; write the Pages deployment.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Never cancel an in-flight deploy; let the newest run queue behind it.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate dashboard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_REPO: valkey-io/valkey-search
+          DASHBOARD_ISSUE: '1346'
+        run: python3 dashboard/generate.py --out ./_site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./_site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

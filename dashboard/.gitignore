@@ -1,0 +1,4 @@
+# Generated dashboard output (built in CI, not committed)
+site/
+_site/
+data.json

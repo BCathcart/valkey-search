@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>valkey-search · PR Review Queue</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2330; --border: #30363d;
+    --fg: #e6edf3; --muted: #9198a1; --blue: #4493f8; --green: #3fb950;
+    --red: #f85149; --orange: #db6d28; --yellow: #d29922; --violet: #a371f7;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f6f8fa; --panel:#fff; --panel2:#f0f3f6; --border:#d0d7de;
+      --fg:#1f2328; --muted:#636c76; --blue:#0969da; --green:#1a7f37;
+      --red:#cf222e; --orange:#bc4c00; --yellow:#9a6700; --violet:#8250df; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+  a { color:var(--blue); text-decoration:none; } a:hover { text-decoration:underline; }
+  .wrap { max-width:1280px; margin:0 auto; padding:20px 16px 60px; }
+  header h1 { margin:0 0 4px; font-size:22px; }
+  header .sub { color:var(--muted); font-size:13px; }
+  h2 { font-size:17px; margin:30px 0 12px; border-bottom:1px solid var(--border); padding-bottom:6px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:12px 14px; }
+  .card .n { font-size:26px; font-weight:700; }
+  .card .l { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.3px; }
+  .card.warn .n { color:var(--red); } .card.good .n { color:var(--green); }
+  .card.accent .n { color:var(--violet); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .chip { background:var(--panel2); border:1px solid var(--border); border-radius:20px;
+    padding:4px 11px; font-size:12px; }
+  .chip b { font-weight:700; }
+  .p1 b{color:var(--red)} .p2 b{color:var(--orange)} .p3 b{color:var(--yellow)} .p4 b{color:var(--muted)}
+  details.person { background:var(--panel); border:1px solid var(--border); border-radius:8px;
+    margin-bottom:8px; }
+  details.person>summary { cursor:pointer; padding:10px 14px; font-weight:600;
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap; list-style:none; }
+  details.person>summary::-webkit-details-marker { display:none; }
+  details.person>summary::before { content:"▸"; color:var(--muted); }
+  details.person[open]>summary::before { content:"▾"; }
+  .badge { font-size:11px; font-weight:600; padding:2px 8px; border-radius:12px;
+    background:var(--panel2); border:1px solid var(--border); color:var(--muted); }
+  .badge.aw { color:var(--fg); } .badge.aw.hot { color:var(--red); border-color:var(--red); }
+  .pool-fp { color:var(--blue); } .pool-maintainer { color:var(--violet); } .pool-other { color:var(--muted); }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th,td { padding:6px 9px; text-align:left; border-bottom:1px solid var(--border); vertical-align:top; }
+  thead th { position:sticky; top:0; background:var(--panel2); font-size:12px;
+    text-transform:uppercase; letter-spacing:.3px; color:var(--muted); }
+  .sortable thead th { cursor:pointer; user-select:none; }
+  .sortable thead th.sorted::after { content:" ▾"; color:var(--blue); }
+  .sortable thead th.sorted.asc::after { content:" ▴"; }
+  tbody tr:hover { background:var(--panel2); }
+  .title-cell { max-width:420px; }
+  .num { font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
+  .nowrap { white-space:nowrap; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; align-items:center; }
+  .controls input, .controls select { background:var(--panel); color:var(--fg);
+    border:1px solid var(--border); border-radius:6px; padding:6px 9px; font-size:13px; }
+  .controls input[type=search] { min-width:220px; flex:1; }
+  .pill { font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; border:1px solid var(--border); }
+  .pill.P1{color:var(--red)} .pill.P2{color:var(--orange)} .pill.P3{color:var(--yellow)} .pill.P4{color:var(--muted)}
+  .rv-y{color:var(--green)} .rv-n{color:var(--muted)}
+  .tablewrap { overflow:auto; border:1px solid var(--border); border-radius:8px; max-height:72vh; }
+  .count { color:var(--muted); font-size:12px; }
+  footer { margin-top:40px; color:var(--muted); font-size:12px; }
+  .revs { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>🗂️ valkey-search · PR Review Queue</h1>
+  <div class="sub" id="sub"></div>
+</header>
+
+<h2>Overview</h2>
+<div class="cards" id="cards"></div>
+<div class="chips" id="pri-chips"></div>
+<div class="chips" id="stale-chips"></div>
+
+<h2>Per-person review queue</h2>
+<div class="sub" style="margin-bottom:10px">Expand a name to see their PRs. <b>Awaiting</b> = assigned and not yet reviewed (approved on GitHub or flagged <code>/reviewed</code>). <b>Waiting</b> = days since the PR last had activity.</div>
+<div id="people"></div>
+
+<h2>All open PRs</h2>
+<div class="controls">
+  <input type="search" id="q" placeholder="Filter by #, title, author, reviewer…">
+  <select id="f-pri"><option value="">All priorities</option><option>P1</option><option>P2</option><option>P3</option><option value="P4">P4 / none</option></select>
+  <select id="f-stage"><option value="">All stages</option></select>
+  <select id="f-checks"><option value="">All checks</option><option value="bad">Failing / conflict</option><option value="ok">Passing</option></select>
+  <select id="f-draft"><option value="">Drafts + ready</option><option value="ready">Ready only</option><option value="draft">Drafts only</option></select>
+  <span class="count" id="pr-count"></span>
+</div>
+<div class="tablewrap">
+<table class="sortable" id="pr-table">
+  <thead><tr>
+    <th data-k="number" class="num">#</th>
+    <th data-k="title">Title</th>
+    <th data-k="author">Author</th>
+    <th data-k="reviewers">Reviewers</th>
+    <th data-k="ageDays" class="num">Age (d)</th>
+    <th data-k="idleDays" class="num">Idle (d)</th>
+    <th data-k="checks">Checks</th>
+    <th data-k="priority" class="num">Pri</th>
+    <th data-k="stage">Stage</th>
+  </tr></thead>
+  <tbody></tbody>
+</table>
+</div>
+
+<footer id="foot"></footer>
+</div>
+
+<script>
+const DATA = /*__DATA__*/null;
+
+const esc = s => String(s==null?"":s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const stNames = DATA.stages;
+
+function ciCell(pr){
+  const p=[];
+  if(pr.ci==="SUCCESS")p.push("✅");
+  else if(pr.ci==="FAILURE"||pr.ci==="ERROR")p.push("❌");
+  else if(pr.ci==="PENDING"||pr.ci==="EXPECTED")p.push("🟡");
+  if(pr.mergeable==="CONFLICTING")p.push("⚠️");
+  return p.join(" ")||"—";
+}
+const priLabel = p => p==null ? "P4" : "P"+p;
+const priNum = p => p==null ? 4 : p;
+
+// ---- Header ----
+document.getElementById("sub").innerHTML =
+  `Open PRs from <a href="https://github.com/${esc(DATA.target)}">${esc(DATA.target)}</a> · `+
+  `generated <b>${esc(DATA.generatedAt)}</b> · matches `+
+  `<a href="${esc(DATA.issueUrl)}">Reviewer Triage Board #1346</a>. AI reviewers excluded.`;
+
+// ---- Overview cards ----
+const s = DATA.stats;
+const cards = [
+  {l:"Open PRs", n:s.openCount},
+  {l:"Median age", n:s.medianAge+"d"},
+  {l:"Oldest age", n:s.oldestAge+"d"},
+  {l:"No human review", n:s.noHumanReview, cls:s.noHumanReview?"warn":"good"},
+  {l:"Failing CI / conflict", n:s.checksBad, cls:s.checksBad?"warn":"good"},
+  {l:"Merge conflicts", n:s.conflicts, cls:s.conflicts?"warn":""},
+  {l:"Needs first-pass", n:s.needsFirstPass, cls:s.needsFirstPass?"accent":"good"},
+  {l:"Drafts", n:s.drafts},
+];
+document.getElementById("cards").innerHTML = cards.map(c =>
+  `<div class="card ${c.cls||""}"><div class="n">${c.n}</div><div class="l">${c.l}</div></div>`).join("");
+
+document.getElementById("pri-chips").innerHTML =
+  `<span class="chip p1">P1 <b>${s.byPriority["1"]}</b></span>`+
+  `<span class="chip p2">P2 <b>${s.byPriority["2"]}</b></span>`+
+  `<span class="chip p3">P3 <b>${s.byPriority["3"]}</b></span>`+
+  `<span class="chip p4">P4 / none <b>${s.byPriority["4"]+s.byPriority["none"]}</b></span>`;
+document.getElementById("stale-chips").innerHTML =
+  `<span class="chip">Idle &gt;7d <b>${s.staleGt7}</b></span>`+
+  `<span class="chip">Idle &gt;14d <b>${s.staleGt14}</b></span>`+
+  `<span class="chip">Idle &gt;30d <b>${s.staleGt30}</b></span>`+
+  `<span class="chip">Failing CI <b>${s.failingCI}</b></span>`;
+
+// ---- Per-person ----
+function reviewerPRRow(x){
+  const pr = `<a href="${esc(x.url)}">#${x.number}</a>`;
+  return `<tr>
+    <td class="num">${pr}</td>
+    <td class="title-cell">${esc(x.title)}</td>
+    <td class="nowrap">${esc(x.author)}</td>
+    <td class="num">${x.ageDays}</td>
+    <td class="num">${x.waitingDays}</td>
+    <td class="nowrap">${ciCell(x)}</td>
+    <td><span class="pill ${priLabel(x.priority)}">${priLabel(x.priority)}</span></td>
+    <td class="nowrap">${x.reviewed?'<span class="rv-y">✅ reviewed</span>':'<span class="rv-n">☐ awaiting</span>'}</td>
+  </tr>`;
+}
+document.getElementById("people").innerHTML = DATA.people.map(p => {
+  if(!p.prs.length) return "";
+  const hot = p.awaiting>0;
+  const head = `<summary>
+    <span class="pool-${p.pool}">${esc(p.login)}</span>
+    <span class="badge aw ${hot?'hot':''}">${p.awaiting} awaiting</span>
+    <span class="badge">oldest ${p.oldestWait}d</span>
+    <span class="badge">median ${p.medianWait}d</span>
+    <span class="badge">🤖 ${p.auto} auto</span>
+    <span class="badge">✋ ${p.manual} manual</span>
+    ${p.failing?`<span class="badge" style="color:var(--red)">❌ ${p.failing} failing</span>`:""}
+    <span class="badge pool-${p.pool}">${p.pool}</span>
+  </summary>`;
+  const body = `<div style="padding:0 6px 8px"><table>
+    <thead><tr><th class="num">#</th><th>Title</th><th>Author</th><th class="num">Age</th><th class="num">Wait</th><th>Checks</th><th>Pri</th><th>Reviewed</th></tr></thead>
+    <tbody>${p.prs.map(reviewerPRRow).join("")}</tbody></table></div>`;
+  return `<details class="person">${head}${body}</details>`;
+}).join("");
+
+// ---- All-PRs table ----
+const stageSel = document.getElementById("f-stage");
+Object.keys(stNames).forEach(k => {
+  const o=document.createElement("option"); o.value=k;
+  o.textContent=stNames[k].emoji+" "+stNames[k].label; stageSel.appendChild(o);
+});
+
+function reviewerText(pr){
+  const all=[...pr.firstPass,...pr.maintainers,...pr.other];
+  return all.map(e=>e.login).join(" ");
+}
+function reviewerHTML(pr){
+  const one=e=>`${esc(e.login)} ${e.via==="auto"?"🤖":"✋"} ${e.status==="Approved"?"✅":e.status==="Changes req."?"🔴":e.status==="Commented"?"💬":"⏳"}`;
+  const all=[...pr.firstPass,...pr.maintainers,...pr.other];
+  return all.length?all.map(one).join("<br>"):"—";
+}
+
+const tbody = document.querySelector("#pr-table tbody");
+let sortKey="ageDays", sortAsc=false;
+
+function sortVal(pr,k){
+  if(k==="priority") return priNum(pr.priority);
+  if(k==="reviewers") return pr.firstPass.length+pr.maintainers.length+pr.other.length;
+  if(k==="checks") return pr.checksBad?0:(pr.ci==="SUCCESS"?2:1);
+  if(k==="stage") return Object.keys(stNames).indexOf(pr.stage);
+  if(["title","author"].includes(k)) return String(pr[k]).toLowerCase();
+  return pr[k];
+}
+function render(){
+  const q=document.getElementById("q").value.toLowerCase().trim();
+  const fp=document.getElementById("f-pri").value;
+  const fs=document.getElementById("f-stage").value;
+  const fc=document.getElementById("f-checks").value;
+  const fd=document.getElementById("f-draft").value;
+  let rows = DATA.prs.filter(pr=>{
+    if(fp){ const pl=priLabel(pr.priority); if(fp==="P4"? pl!=="P4":pl!==fp) return false; }
+    if(fs && pr.stage!==fs) return false;
+    if(fc==="bad" && !pr.checksBad) return false;
+    if(fc==="ok" && (pr.checksBad||pr.ci!=="SUCCESS")) return false;
+    if(fd==="ready" && pr.isDraft) return false;
+    if(fd==="draft" && !pr.isDraft) return false;
+    if(q){ const hay=(pr.number+" "+pr.title+" "+pr.author+" "+reviewerText(pr)).toLowerCase();
+      if(!hay.includes(q)) return false; }
+    return true;
+  });
+  rows.sort((a,b)=>{ const x=sortVal(a,sortKey),y=sortVal(b,sortKey);
+    const c = x<y?-1:x>y?1:0; return sortAsc?c:-c; });
+  tbody.innerHTML = rows.map(pr=>`<tr>
+    <td class="num"><a href="${esc(pr.url)}">#${pr.number}</a></td>
+    <td class="title-cell">${pr.isDraft?"📝 ":""}${esc(pr.title)}</td>
+    <td class="nowrap">${esc(pr.author)}</td>
+    <td class="revs">${reviewerHTML(pr)}</td>
+    <td class="num">${pr.ageDays}</td>
+    <td class="num">${pr.idleDays}</td>
+    <td class="nowrap">${ciCell(pr)}</td>
+    <td class="num"><span class="pill ${priLabel(pr.priority)}">${priLabel(pr.priority)}</span></td>
+    <td class="nowrap">${stNames[pr.stage].emoji} ${stNames[pr.stage].label}${pr.stageOverridden?" ✎":""}</td>
+  </tr>`).join("");
+  document.getElementById("pr-count").textContent = `${rows.length} of ${DATA.prs.length} PRs`;
+  document.querySelectorAll("#pr-table thead th").forEach(th=>{
+    th.classList.toggle("sorted", th.dataset.k===sortKey);
+    th.classList.toggle("asc", th.dataset.k===sortKey && sortAsc);
+  });
+}
+document.querySelectorAll("#pr-table thead th").forEach(th=>{
+  th.addEventListener("click",()=>{ const k=th.dataset.k;
+    if(k===sortKey) sortAsc=!sortAsc; else { sortKey=k; sortAsc=(k==="title"||k==="author"); }
+    render(); });
+});
+["q","f-pri","f-stage","f-checks","f-draft"].forEach(id=>
+  document.getElementById(id).addEventListener("input",render));
+render();
+
+document.getElementById("foot").innerHTML =
+  `Static page generated by <code>dashboard/generate.py</code> from ${esc(DATA.target)} open PRs. `+
+  `Pools: ${DATA.pools.firstPass.length} first-pass, ${DATA.pools.maintainers.length} maintainers. `+
+  `Last run ${esc(DATA.generatedAt)}.`;
+</script>
+</body>
+</html>
