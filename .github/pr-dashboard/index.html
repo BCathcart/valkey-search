@@ -26,7 +26,6 @@
   h2 { font-size: 17px; margin: 32px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
   .sub { color: var(--muted); margin: 0 0 16px; }
   .stale { color: var(--bad); font-weight: 600; margin: 0 0 12px; }
-  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
   .card .v { font-size: 24px; font-weight: 600; }
@@ -100,7 +99,7 @@
 <p class="sub">Awaiting = on the person's queue and not yet Reviewed (their standing review on GitHub is an approval).
   Requested now = awaiting rows where GitHub currently lists them as a requested reviewer. Wait = days since their latest review request,
   counted for requested-now rows only and leaving drafts out of oldest and median; a person who reviewed and was not re-requested shows
-  when they last reviewed instead, and when the PR has had activity since. AI reviewers are excluded. Expand a person to see their PRs.</p>
+  when they last reviewed instead, and when someone else has been active on the PR since. AI reviewers are excluded. Expand a person to see their PRs.</p>
 <p class="sub warn" id="poolsNote" hidden>The reviewer pools file (<code>.github/reviewer-pools.json</code>) could not be read, so everyone is listed under "Not in a pool".</p>
 <div class="people-head" aria-hidden="true"><div>Reviewer</div><div>Awaiting</div><div>Requested now</div><div>Oldest wait</div><div>Median wait</div><div>Auto</div><div>Manual</div><div>Failing / conflicted (awaiting)</div></div>
 <div id="people"></div>
@@ -202,8 +201,7 @@ function waitCell(r, p) {
   if (r.reviewed) return `<span class="mute">-</span>`;
   if (r.requestedNow) return r.waitDays == null ? `<span class="mute">unknown</span>` : d1(r.waitDays);
   if (r.lastReviewDays == null) return `<span class="mute">-</span>`;
-  // Idle counts the review itself, so a smaller idle means human activity after it.
-  const since = p.idleDays < r.lastReviewDays ? `, PR active ${d1(p.idleDays)}d ago` : "";
+  const since = r.othersActiveDays != null ? `, PR active ${d1(r.othersActiveDays)}d ago` : "";
   return `<span class="mute">reviewed ${d1(r.lastReviewDays)}d ago, not re-requested${since}</span>`;
 }
 function personHtml(u) {

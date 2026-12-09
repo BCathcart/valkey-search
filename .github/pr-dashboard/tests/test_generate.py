@@ -31,11 +31,11 @@ def review(actor, state, at):
 
 def node(number=1, author="alice", draft=False, requested=(), reviews=(), comments=(), events=(),
          rollup="SUCCESS", mergeable="MERGEABLE", committed="2026-11-01T00:00:00Z",
-         created="2026-11-01T00:00:00Z", updated="2026-12-09T00:00:00Z", totals=None):
+         created="2026-11-01T00:00:00Z", totals=None):
     totals = totals or {}
     return {
         "number": number, "title": f"PR {number}", "url": f"https://x/{number}", "isDraft": draft,
-        "createdAt": created, "updatedAt": updated, "mergeable": mergeable,
+        "createdAt": created, "mergeable": mergeable,
         "author": user(author) if author else None,
         "reviewRequests": {"totalCount": totals.get("req", len(requested)),
                            "nodes": [{"requestedReviewer": r} for r in requested]},
@@ -135,6 +135,13 @@ class ShapeTest(unittest.TestCase):
         r = self.shape(n)["reviewers"][0]
         self.assertEqual((r["status"], r["reviewed"]), ("Changes requested", False))
 
+    def test_later_approval_outranks_dismissed_review(self):
+        # As on #1700: the dismissed review keeps its own (earlier) time.
+        n = node(reviews=[review(user("mt1"), "DISMISSED", "2026-11-13T03:49:36Z"),
+                          review(user("mt1"), "APPROVED", "2026-11-13T23:31:04Z")])
+        r = self.shape(n)["reviewers"][0]
+        self.assertEqual((r["status"], r["reviewed"]), ("Approved", True))
+
     def test_dismissed_approval_is_not_reviewed(self):
         n = node(reviews=[review(user("mt1"), "DISMISSED", "2026-11-03T00:00:00Z"),
                           review(user("mt1"), "COMMENTED", "2026-11-05T00:00:00Z")])
@@ -155,6 +162,31 @@ class ShapeTest(unittest.TestCase):
         # A GraphQL Bot counts whatever its association.
         p = self.shape(node(reviews=rv, comments=[auto_comment(mt="outsider", association="NONE")]))
         self.assertEqual(p["reviewers"][0]["via"], "auto")
+
+    def test_quoted_auto_comment_does_not_count(self):
+        quoted = dict(auto_comment(fp="fp2", author=user("m"), association="MEMBER"))
+        quoted["body"] = "> **First Pass Reviewer: @fp2**\n\nThanks!"
+        n = node(requested=[user("fp2")], comments=[quoted])
+        self.assertEqual(self.shape(n)["reviewers"][0]["via"], "manual")
+        quoted["body"] = "> - **First Pass Reviewer: @fp2** — please review"
+        n = node(requested=[user("fp2")], comments=[quoted])
+        self.assertEqual(self.shape(n)["reviewers"][0]["via"], "manual")
+        # The workflow's real format is a bulleted line.
+        indented = dict(quoted, body="**Reviewers for this PR**\n\n- **First Pass Reviewer: @fp2** — please review")
+        n = node(requested=[user("fp2")], comments=[indented])
+        self.assertEqual(self.shape(n)["reviewers"][0]["via"], "auto")
+
+    def test_others_active_ignores_reviewers_own_activity(self):
+        rv = [review(user("fp1"), "COMMENTED", "2026-12-01T00:00:00Z")]
+        own = {"author": user("fp1"), "body": "", "createdAt": "2026-12-05T00:00:00Z"}
+        other = {"author": user("alice"), "body": "", "createdAt": "2026-12-03T00:00:00Z"}
+        bot_c = {"author": bot("coderabbitai"), "body": "", "createdAt": "2026-12-08T00:00:00Z"}
+        r = self.shape(node(reviews=rv, comments=[own, bot_c]))["reviewers"][0]
+        self.assertIsNone(r["othersActiveDays"])  # only their own comment and a bot since
+        r = self.shape(node(reviews=rv, comments=[own, other]))["reviewers"][0]
+        self.assertEqual(r["othersActiveDays"], 7.0)
+        r = self.shape(node(reviews=rv, committed="2026-12-06T00:00:00Z"))["reviewers"][0]
+        self.assertEqual(r["othersActiveDays"], 4.0)  # a head commit counts as the author's
 
     def test_forged_comment_gives_no_wait_fallback(self):
         n = node(requested=[user("fp2")],
@@ -183,14 +215,13 @@ class ShapeTest(unittest.TestCase):
         self.assertTrue(self.shape(node(mergeable="CONFLICTING"))["conflict"])
 
     def test_human_idle_ignores_bots(self):
-        n = node(committed="2026-11-01T00:00:00Z", updated="2026-12-09T23:00:00Z",
+        n = node(committed="2026-11-01T00:00:00Z",
                  comments=[{"author": bot("coderabbitai"), "body": "", "createdAt": "2026-12-09T23:00:00Z"},
                            {"author": user("bob"), "body": "", "createdAt": "2026-11-20T00:00:00Z"}],
                  reviews=[review(user("greptile-apps"), "COMMENTED", "2026-12-09T22:00:00Z")])
         p = self.shape(n)
         self.assertEqual(p["lastHumanActivityAt"], "2026-11-20T00:00:00Z")
         self.assertEqual(p["idleDays"], 20.0)
-        self.assertEqual(p["updatedDays"], 0.0)
 
     def test_idle_never_exceeds_age(self):
         # Head commit made long before the PR was opened, and no other activity.
@@ -258,18 +289,34 @@ class PoolsTest(unittest.TestCase):
         raw = obj if isinstance(obj, str) else json.dumps(obj)
         return {"content": __import__("base64").b64encode(raw.encode()).decode()}
 
-    def test_reads_pools(self):
-        out, err = self.fetch(self.content({"firstPass": ["a", ""], "maintainers": ["b"]}))
-        self.assertEqual((out, err), ((["a"], ["b"]), ""))
+    @staticmethod
+    def http(code):
+        return urllib.error.HTTPError("u", code, "err", {}, io.BytesIO(b""))
 
-    def test_missing_or_unreadable_falls_back(self):
-        missing = urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
-        for result in (missing, urllib.error.URLError("down"), TimeoutError("slow"), {}, {"content": "!!"},
-                       self.content("not json"), self.content([1]), self.content({"firstPass": "a"}),
-                       self.content({"maintainers": [{"login": "x"}]})):
+    def test_reads_pools(self):
+        out, err = self.fetch(self.content({"firstPass": ["a"], "maintainers": ["b", "c"]}))
+        self.assertEqual((out, err), ((["a"], ["b", "c"]), ""))
+
+    def test_missing_file_degrades(self):
+        out, err = self.fetch(self.http(404))
+        self.assertIsNone(out)
+        self.assertIn("warning: reviewer pools unavailable (file not found", err)
+
+    def test_unusable_content_degrades(self):
+        for result in ({}, {"content": "!!"}, self.content("not json"), self.content([1]), self.content("null"),
+                       self.content({}), self.content({"firstPass": ["a"]}), self.content({"maintainers": ["b"]}),
+                       self.content({"firstPass": "a", "maintainers": []}),
+                       self.content({"firstPass": ["a", ""], "maintainers": []}),
+                       self.content({"firstPass": [], "maintainers": [{"login": "x"}]})):
             out, err = self.fetch(result)
             self.assertIsNone(out, result)
-            self.assertIn("warning: reviewer pools unavailable", err)
+            self.assertIn("warning: reviewer pools unavailable (unusable content", err)
+
+    def test_other_failures_fail_the_run(self):
+        for exc in (self.http(503), self.http(500), self.http(403), self.http(429),
+                    urllib.error.URLError("down"), TimeoutError("slow")):
+            with self.assertRaises(type(exc), msg=repr(exc)):
+                self.fetch(exc)
 
     def test_build_marks_pools_missing(self):
         orig = (g.fetch_pools, g.fetch_prs)

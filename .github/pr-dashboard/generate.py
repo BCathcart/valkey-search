@@ -36,7 +36,7 @@ query($owner:String!, $repo:String!, $cursor:String) {
     pullRequests(states:OPEN, first:25, after:$cursor, orderBy:{field:CREATED_AT, direction:ASC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url isDraft createdAt updatedAt mergeable
+        number title url isDraft createdAt mergeable
         author { __typename login }
         reviewRequests(first:30) { totalCount nodes { requestedReviewer {
           __typename ... on User { login } ... on Bot { login } } } }
@@ -52,9 +52,11 @@ query($owner:String!, $repo:String!, $cursor:String) {
   }
 }"""
 
-# Auto-assign comments, as posted by the reviewer auto-assign workflow.
-FP_RE = re.compile(r"\*\*First Pass Reviewer:\s*@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\*\*")
-MT_RE = re.compile(r"\*\*Maintainer Reviewer:\s*@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\*\*")
+# Auto-assign comments, as posted by the reviewer auto-assign workflow
+# ("- **First Pass Reviewer: @x** ..."). The marker must start the line, after
+# an optional list bullet, so a quoted ("> - **...") copy does not count.
+FP_RE = re.compile(r"(?m)^[ \t]*(?:[-*+][ \t]+)?\*\*First Pass Reviewer:\s*@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\*\*")
+MT_RE = re.compile(r"(?m)^[ \t]*(?:[-*+][ \t]+)?\*\*Maintainer Reviewer:\s*@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\*\*")
 # Only these may post an auto-assign comment that counts; anyone else's
 # well-formed comment is ignored so it cannot steer auto/manual, pool or stage.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -125,17 +127,34 @@ def fetch_prs(token, owner, repo):
 
 
 def fetch_pools(token, owner, repo):
-    """Return (first_pass, maintainers), or None when the file is missing or unreadable."""
+    """Return (first_pass, maintainers), or None when the file is missing or its content unusable.
+
+    Only those two cases degrade (warning, everyone "not in a pool"). Any other
+    failure (5xx after retries, 403, 429, network, timeout) raises, so the run
+    fails and the last good page stays up instead of publishing wrong pools.
+    """
     try:
         data = request(f"{API}/repos/{owner}/{repo}/contents/.github/reviewer-pools.json", token)
-        pools = json.loads(base64.b64decode(data["content"]))
-        out = tuple(pools.get(k) or [] for k in ("firstPass", "maintainers"))
-        if not all(isinstance(lst, list) and all(isinstance(x, str) for x in lst) for lst in out):
-            raise ValueError("firstPass and maintainers must be lists of logins")
-        return tuple([x for x in lst if x] for lst in out)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:  # OSError covers URLError, timeouts
-        print(f"warning: reviewer pools unavailable, everyone is shown as not in a pool: {e!r}", file=sys.stderr)
-        return None
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        reason = "file not found (HTTP 404)"
+    else:
+        try:
+            pools = json.loads(base64.b64decode(data["content"]))
+            if not isinstance(pools, dict):
+                raise ValueError("not a JSON object")
+            out = []
+            for key in ("firstPass", "maintainers"):
+                lst = pools[key]
+                if not isinstance(lst, list) or not all(isinstance(x, str) and x for x in lst):
+                    raise ValueError(f"{key} must be a list of non-empty logins")
+                out.append(lst)
+            return tuple(out)
+        except (ValueError, KeyError, TypeError) as e:  # bad base64 or JSON, wrong shape, missing key
+            reason = f"unusable content: {e!r}"
+    print(f"warning: reviewer pools unavailable ({reason}), everyone is shown as not in a pool", file=sys.stderr)
+    return None
 
 
 def trusted(comment):
@@ -184,9 +203,13 @@ def shape(node, fp_pool, mt_pool, now):
     # latest: each person's newest review of any kind (for "reviewed N d ago").
     # standing: their newest APPROVED / CHANGES_REQUESTED / DISMISSED review, or
     # the newest COMMENTED one when they have none; a comment after an approval
-    # leaves the approval standing, as on GitHub.
+    # leaves the approval standing. GitHub dismisses a review by changing that
+    # review's own state to DISMISSED (submittedAt unchanged), so a later
+    # approval still outranks it.
     latest, standing = {}, {}
-    human_times = [node["createdAt"]]  # opening the PR is human activity, so idle <= age
+    # (time, login) of human activity. Opening the PR counts, so idle <= age; the
+    # head commit is attributed to the PR author.
+    human = [(node["createdAt"], author)]
     for r in node["reviews"]["nodes"]:
         actor = r.get("author")
         if not actor or is_bot(actor) or r.get("state") == "PENDING":
@@ -194,7 +217,7 @@ def shape(node, fp_pool, mt_pool, now):
         login = actor["login"]
         at = r.get("submittedAt") or ""
         if at:
-            human_times.append(at)
+            human.append((at, login))
         if login not in latest or at >= (latest[login].get("submittedAt") or ""):
             latest[login] = r
         cur = standing.get(login)
@@ -205,11 +228,12 @@ def shape(node, fp_pool, mt_pool, now):
 
     for c in node["comments"]["nodes"] + node["recentComments"]["nodes"]:
         if c.get("author") and not is_bot(c["author"]):
-            human_times.append(c["createdAt"])
+            human.append((c["createdAt"], c["author"].get("login")))
     commit = (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
     if commit.get("committedDate"):
-        human_times.append(commit["committedDate"])
-    last_human = max(human_times, key=parse_ts)
+        human.append((commit["committedDate"], author))
+    human = [(parse_ts(t), who) for t, who in human]
+    last_human = max(t for t, _ in human).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     last_request = {}
     for ev in node["timelineItems"]["nodes"]:
@@ -246,11 +270,17 @@ def shape(node, fp_pool, mt_pool, now):
             since = last_request.get(login) or (auto_fp_at if login == auto_fp else None) \
                 or (auto_mt_at if login == auto_mt else None)
             wait = rnd(days(now, since)) if since else None
+        # Latest human activity by anyone else after this person's latest review.
+        others = None
+        if review.get("submittedAt"):
+            after = [t for t, who in human if who != login and t > parse_ts(review["submittedAt"])]
+            others = rnd((now - max(after)).total_seconds() / 86400) if after else None
         reviewers.append({
             "login": login, "via": via, "pool": pool, "status": status,
             "reviewed": status == "Approved",
             "requestedNow": requested_now, "waitDays": wait,
             "lastReviewDays": rnd(days(now, review["submittedAt"])) if review.get("submittedAt") else None,
+            "othersActiveDays": others,
         })
 
     if node["isDraft"]:
@@ -271,10 +301,9 @@ def shape(node, fp_pool, mt_pool, now):
     return {
         "number": num, "title": node["title"], "url": node["url"],
         "author": author, "authorKind": author_kind,
-        "draft": node["isDraft"], "createdAt": node["createdAt"], "updatedAt": node["updatedAt"],
+        "draft": node["isDraft"], "createdAt": node["createdAt"],
         "lastHumanActivityAt": last_human,
         "ageDays": rnd(days(now, node["createdAt"])),
-        "updatedDays": rnd(days(now, node["updatedAt"])),
         "idleDays": rnd(days(now, last_human)),
         "checks": checks, "mergeable": node.get("mergeable") or "UNKNOWN",
         "conflict": node.get("mergeable") == "CONFLICTING",
@@ -347,7 +376,8 @@ def people(prs, fp_pool, mt_pool):
             "unhealthy": sum(1 for n in awaiting if by_num[n]["checks"] == "fail" or by_num[n]["conflict"]),
             "prs": [{"number": n, "via": r["via"], "status": r["status"],
                      "reviewed": r["reviewed"], "requestedNow": r["requestedNow"],
-                     "waitDays": r["waitDays"], "lastReviewDays": r["lastReviewDays"]}
+                     "waitDays": r["waitDays"], "lastReviewDays": r["lastReviewDays"],
+                     "othersActiveDays": r["othersActiveDays"]}
                     for n, r in sorted(rows.items(), key=order_key)],
         })
     return out
