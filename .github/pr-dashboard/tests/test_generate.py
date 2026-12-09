@@ -650,6 +650,15 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "review dismissed; GitHub still lists them as requested"))
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_rendered_dismissed_review_time(self):
+        kw = dict(reviews=[review(user("fp1"), "DISMISSED", "2026-11-03T00:00:00Z")])
+        row = g.people([g.shape(node(**kw), FP, MT, NOW)], sorted(FP), sorted(MT))[0]["prs"][0]
+        got = row_texts([row, dict(row, statusDays=None)])
+        self.assertEqual([o["status"] for o in got], ["Review dismissed (submitted 37d ago)", "Review dismissed"])
+        self.assertNotRegex(got[0]["status"], r"^Review dismissed \d")
+        self.assertEqual(got[0]["label"], "dismissed")  # the others list and All-PRs pills print no time
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_rendered_row_text(self):
         ev = lambda *ts: [(user("fp1"), t) for t in ts]
         cases = [
@@ -696,8 +705,9 @@ class RenderTest(unittest.TestCase):
         for label in ("CI passing", "CI failing", "CI running", "no CI", "merge conflict", "merge check pending",
                       "Not reviewed yet", "Next move", "On the PR", "What do these columns mean?", "No action",
                       "assigned manually", "not after their latest review", "unsuccessful checks", ", re-requested",
-                      "No action: they approved and have not been re-requested since", "others added only merge commits since (last 10 commits read)",
-                      "A yellow bar marks rows that are awaiting this person, and an approver who was re-requested; grey rows are approved with nothing more asked of them.",
+                      "No action: they approved and, as far as the data shows, were not re-requested after that.",
+                      "(or, when no request event was read, their auto-assign comment), over awaiting, requested-now PRs", "others added only merge commits since (last 10 commits read)",
+                      "A yellow bar marks rows that are awaiting this person, and an approver who was re-requested; grey rows are approved and, as far as the data shows, not re-requested after that.",
                       "changes requested and nobody else active since",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action", "(this reviewer)",
                       "merge commit by", "not when it was pushed",
@@ -706,7 +716,7 @@ class RenderTest(unittest.TestCase):
             self.assertIn(label, page)
         for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
                     "they commented again", "nothing from anyone since", 'nothing since"', "yellow bar marks awaiting rows",
-                    "only merge commits among", 'stage and idle panels below do not overlap', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
+                    "only merge commits among", "nothing more asked of them", "have not been re-requested since", '"Review dismissed" + ago(', 'stage and idle panels below do not overlap', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
             self.assertNotIn(old, page)
         # Every whose-move value the generator can emit has a label on the page.
         for who in ("reviewer", "author", "unclear", "done"):

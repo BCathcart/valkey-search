@@ -131,12 +131,12 @@
 <details class="legend"><summary>What do these columns mean?</summary><dl>
   <dt>Awaiting</dt><dd>PRs on this person's queue that they have not approved. An approver who is re-requested shows Next move Reviewer but is not counted as awaiting.</dd>
   <dt>Requested now</dt><dd>Awaiting PRs where GitHub lists them as a requested reviewer right now.</dd>
-  <dt>Oldest / median wait</dt><dd>Days since their latest review request, over requested-now PRs that are not drafts.</dd>
+  <dt>Oldest / median wait</dt><dd>Days since their latest review request (or, when no request event was read, their auto-assign comment), over awaiting, requested-now PRs that are not drafts.</dd>
   <dt>Auto / manual</dt><dd>Auto: named by the reviewer auto-assign comment. Manual: requested or reviewing some other way.</dd>
   <dt>Failing / conflicted</dt><dd>Awaiting PRs whose CI is failing or that have a merge conflict.</dd>
   <dt>Pull request</dt><dd>Expanded rows: title, author, age in days, stage, CI and merge state.</dd>
-  <dt>Their review</dt><dd>This person's standing review and when (Not reviewed yet, Commented, Changes requested, Approved, Review dismissed), when they were requested ("re-requested" only when the request is later than their latest review), and auto-assigned or assigned manually. A yellow bar marks rows that are awaiting this person, and an approver who was re-requested; grey rows are approved with nothing more asked of them.</dd>
-  <dt>Next move</dt><dd>Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request. Author: draft, or changes requested and nobody else active since. Unclear: the data cannot say (for example they commented and were not re-requested, or they commented while GitHub still lists them as requested, or others added only merge commits since (last 10 commits read), or the author answered and then this reviewer was active again). No action: they approved and have not been re-requested since.</dd>
+  <dt>Their review</dt><dd>This person's standing review and when (Not reviewed yet, Commented, Changes requested, Approved, Review dismissed), when they were requested ("re-requested" only when the request is later than their latest review), and auto-assigned or assigned manually. A yellow bar marks rows that are awaiting this person, and an approver who was re-requested; grey rows are approved and, as far as the data shows, not re-requested after that.</dd>
+  <dt>Next move</dt><dd>Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request. Author: draft, or changes requested and nobody else active since. Unclear: the data cannot say (for example they commented and were not re-requested, or they commented while GitHub still lists them as requested, or others added only merge commits since (last 10 commits read), or the author answered and then this reviewer was active again). No action: they approved and, as far as the data shows, were not re-requested after that.</dd>
   <dt>On the PR</dt><dd>The other reviewers and their review, and the latest human activity: who (the author, a login, or "this reviewer"), what (opened, commit, merge commit, comment, review) and how long ago. For a commit the time is its commit date, not when it was pushed.</dd>
   <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved (a maintainer approved).</dd>
   <dt>CI pills</dt><dd>CI passing, CI failing, CI running, no CI: GitHub's check rollup for the head commit. CI failing (N): N unsuccessful checks (failed, timed out, cancelled, startup failure or action required, plus failed or errored status contexts). CI needs action (N): every unsuccessful check is waiting for someone to act (for example DCO); still counted as failing CI in the cards and filters.</dd>
@@ -266,7 +266,8 @@ function reviewStatus(r) {
   if (r.status === "Approved") return ["ok", "Approved" + ago(r.statusDays)];
   if (r.status === "Changes requested") return ["bad", "Changes requested" + ago(r.statusDays)];
   if (r.status === "Commented") return ["info", "Commented" + ago(r.statusDays)];
-  if (r.dismissed) return ["mute", "Review dismissed" + ago(r.statusDays)];
+  // The query reads when the dismissed review was submitted, not when it was dismissed.
+  if (r.dismissed) return ["mute", "Review dismissed" + (r.statusDays == null ? "" : ` (submitted ${d1(r.statusDays)}d ago)`)];
   return ["mute", "Not reviewed yet"];
 }
 function requestText(r) {
