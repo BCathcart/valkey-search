@@ -11,7 +11,7 @@ file; it reads no issue.
 
 - `generate.py`: fetches the data and writes `index.html` and `data.json` into an output directory. Python 3 standard library only.
 - `index.html`: the page template. The generator replaces the single `/*__DATA__*/null` placeholder with the data and fails if there is not exactly one.
-- `tests/test_generate.py`: standard-library `unittest` tests for reviewer classification, the Reviewed rule, trusted auto-assign comments, the pools fallback, waits, idle, truncation and hostile titles.
+- `tests/test_generate.py`: standard-library `unittest` tests for reviewer classification, the Reviewed rule, trusted auto-assign comments, the pools fallback, waits, idle and its ranges, last activity, head-commit attribution, the next-move rule, failed-check counts, page labels, truncation and hostile titles.
 - `../workflows/pr-review-dashboard.yml`: runs the tests and the generator on a schedule (minutes 7, 27 and 47 of every hour) and on manual dispatch, then deploys `_site` with `actions/upload-pages-artifact` and `actions/deploy-pages`. A push trigger on `crew/pr-review-dashboard-v2` exists only for the fork trial and must be removed before an upstream PR. The jobs run only in `valkey-io/valkey-search` and `BCathcart/valkey-search`; the fork clause is also trial-only and goes with the push trigger.
 
 The page is served with `data.json` next to it, so the same data can be checked by script.
@@ -39,7 +39,7 @@ GitHub runs `schedule` and `workflow_dispatch` only from the default branch, and
 
 ## Data sources
 
-- Open PRs: GraphQL, from `TARGET_REPO`. Nested lists per PR: 30 review requests, the newest 100 reviews, the first 100 comments (where the auto-assign comment is) and the newest 50, the newest 100 review-request events, the head commit.
+- Open PRs: GraphQL, from `TARGET_REPO`. Nested lists per PR: 30 review requests, the newest 100 reviews, the first 100 comments (where the auto-assign comment is) and the newest 50, the newest 100 review-request events, the head commit (its date, its author's GitHub login, its check rollup and the rollup's counts of check runs and status contexts by state).
 - Reviewer pools: `.github/reviewer-pools.json` in `TARGET_REPO` (an object with `firstPass` and `maintainers`, each a list of non-empty logins). If the file does not exist (HTTP 404), or its content is unusable (bad base64 or JSON, not an object, a missing key, a value that is not such a list), the run still publishes: everyone is listed as "Not in a pool", a warning is logged and the page shows a note. Any other failure reading it (5xx after retries, 403, 429, network error, timeout) fails the run, so the last good page stays up.
 
 If a PR has more items than one of these lists holds, it is marked **partial data** on the page. Today that happens only for review-request events (four PRs with over 100); the newest 100 are kept, so only a request older than all of them would be missed, and that person's wait then falls back to their auto-assign comment or shows as unknown.
@@ -58,8 +58,26 @@ These definitions are this dashboard's own. They are not kept in step with any o
 - **Requested now**: awaiting and currently listed by GitHub as a requested reviewer. This matches the "review requests on GitHub" link.
 - **Wait (days)**: for requested-now rows only, days since the person's latest review-request event; if none was read, since their own auto-assign comment (first-pass and maintainer comments are tracked separately); otherwise unknown. Oldest and median wait (and the "no request date" count) use these rows only, and leave out draft PRs. Awaiting rows that are not requested now show "reviewed N d ago, not re-requested", plus "PR active N d ago" when someone other than that reviewer (a non-bot review or comment, a head commit, counted as the author's) has been active on the PR since that review.
 - **Age**: days since the PR was opened.
-- **Idle (human activity)**: days since the latest of: the PR's creation, a non-bot review, a non-bot comment, or the head commit's commit date. Creation and the head commit count whoever the author is, so a PR opened by an automation account that is not recognised as a bot (for example `valkeyrie-ops`) is idle from its creation or latest commit like any other. Idle is therefore never more than age. Buckets count PRs idle over 7, 14 and 30 days, compared before rounding.
+- **Idle (human activity)**: days since the latest of: the PR's creation, a non-bot review, a non-bot comment, or the head commit's commit date. Creation and the head commit count whoever the author is, so a PR opened by an automation account that is not recognised as a bot (for example `valkeyrie-ops`) is idle from its creation or latest commit like any other. Idle is therefore never more than age.
+- **Idle ranges (page)**: each open PR is in exactly one of 7 days or less, over 7 to 14, over 14 to 30, over 30 days (`idleHumanRanges` in `data.json`), compared before rounding, so the ranges add up to the open count; a PR idle exactly 7.0 days is in "7 days or less". The cumulative counts idle over 7, 14 and 30 days stay in `data.json` as `idleHuman`, and the panel caption shows "more than 14 days". "Over 30 days" equals the cumulative over-30 count.
+- **Head commit author**: the GitHub login of the head commit's author; when GitHub cannot link the commit to an account, the PR author. A reviewer who pushes the head commit is therefore not "someone else active".
+- **Last activity**: who (the author, or a login) and what (opened, commit, comment, review) of the latest human activity that sets Idle. On an exact time tie the order is opened, review, comment, commit.
 - **Stage**, from reviews only: Draft; Changes requested if a first-pass or maintainer reviewer's status is changes requested; Approved if a maintainer approved; Ready for maintainer if a first-pass reviewer approved; otherwise Ready to review.
 - **No human review**: non-draft PRs with no review from a non-bot, non-author account.
-- **Failing CI**: the head commit's status rollup is FAILURE or ERROR. **Merge conflict**: `mergeable` is CONFLICTING; UNKNOWN (GitHub still computing) shows as "merge pending" and is not counted.
+- **CI pills**: CI passing (rollup SUCCESS), CI failing (FAILURE or ERROR), CI running (PENDING or EXPECTED), no CI (no rollup). A failing pill shows the number of failed checks: check runs in FAILURE, TIMED_OUT, CANCELLED, STARTUP_FAILURE or ACTION_REQUIRED plus status contexts in FAILURE or ERROR, read from the rollup's counts by state.
+- **Failing CI**: the head commit's status rollup is FAILURE or ERROR. **Merge conflict**: `mergeable` is CONFLICTING; UNKNOWN (GitHub still computing) shows as "merge check pending" and is not counted.
+- **Overlaps**: the top cards are separate counts, so one PR can be in several. Failing CI and merge conflicts overlap; both cards show how many PRs are in both (`failingAndConflict`). Stages and idle ranges do not overlap.
 - **Failing / conflicted (per person)**: awaiting rows whose PR is failing CI or has a merge conflict.
+
+### Expanded reviewer rows
+
+- **Pull request**: title, author, age, stage, CI and merge pills. Awaiting rows have a yellow bar; approved (done) rows are grey.
+- **Their review**: the person's status in words with the time of that standing review: Not reviewed yet, Commented N d ago, Changes requested N d ago, Approved N d ago, or Review dismissed N d ago. Under it: "requested N d ago" (the wait), "re-requested N d ago" when they had reviewed before, or "not re-requested"; and auto-assigned or manual.
+- **Next move**, first rule that applies (`move` and `moveWhy` in `data.json`):
+  1. Approved: **Done**.
+  2. Draft PR: **Author**.
+  3. Requested now with no review yet: **Reviewer**. Requested now after an earlier review (GitHub drops a request when the person reviews, so the request came later): **Reviewer**, "re-requested after their review".
+  4. Changes requested, not requested now: the author was active (comment, review, or a head commit they authored) after the person's latest review: **Reviewer**; only others were active: **Unclear**; nobody was: **Author**.
+  5. Commented, not requested now: **Unclear**, with "PR active since" or "nothing since".
+  6. Anything else (a dismissed review, not requested): **Unclear**.
+- **On the PR**: the other reviewers and their status, and the last activity (who, what, how long ago).

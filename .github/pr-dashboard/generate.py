@@ -43,7 +43,9 @@ query($owner:String!, $repo:String!, $cursor:String) {
         reviews(last:100) { totalCount nodes { author { __typename login } state submittedAt } }
         comments(first:100) { totalCount nodes { author { __typename login } authorAssociation body createdAt } }
         recentComments: comments(last:50) { nodes { author { __typename login } createdAt } }
-        commits(last:1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+        commits(last:1) { nodes { commit { committedDate author { user { login } }
+          statusCheckRollup { state contexts(first:1) {
+            checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
         timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT], last:100) { totalCount nodes {
           ... on ReviewRequestedEvent { createdAt requestedReviewer {
             __typename ... on User { login } ... on Bot { login } } } } }
@@ -70,6 +72,10 @@ STAGES = {
     "approved": "Approved",
 }
 IDLE_BUCKETS = (7, 14, 30)
+# Check-run and status-context states counted as "failed" in the failing-check
+# count. They are the states GitHub's rollup treats as a failure.
+FAILED_RUN_STATES = ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")
+FAILED_CONTEXT_STATES = ("FAILURE", "ERROR")
 
 
 def is_bot(actor):
@@ -207,9 +213,8 @@ def shape(node, fp_pool, mt_pool, now):
     # review's own state to DISMISSED (submittedAt unchanged), so a later
     # approval still outranks it.
     latest, standing = {}, {}
-    # (time, login) of human activity. Opening the PR counts, so idle <= age; the
-    # head commit is attributed to the PR author.
-    human = [(node["createdAt"], author)]
+    # (time, login, kind) of human activity. Opening the PR counts, so idle <= age.
+    human = [(node["createdAt"], author, "opened")]
     for r in node["reviews"]["nodes"]:
         actor = r.get("author")
         if not actor or is_bot(actor) or r.get("state") == "PENDING":
@@ -217,7 +222,7 @@ def shape(node, fp_pool, mt_pool, now):
         login = actor["login"]
         at = r.get("submittedAt") or ""
         if at:
-            human.append((at, login))
+            human.append((at, login, "review"))
         if login not in latest or at >= (latest[login].get("submittedAt") or ""):
             latest[login] = r
         cur = standing.get(login)
@@ -228,12 +233,17 @@ def shape(node, fp_pool, mt_pool, now):
 
     for c in node["comments"]["nodes"] + node["recentComments"]["nodes"]:
         if c.get("author") and not is_bot(c["author"]):
-            human.append((c["createdAt"], c["author"].get("login")))
+            human.append((c["createdAt"], c["author"].get("login"), "comment"))
     commit = (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
+    # The head commit is attributed to its author's GitHub login; when GitHub
+    # cannot resolve one (unlinked email), to the PR author.
+    commit_by = ((commit.get("author") or {}).get("user") or {}).get("login") or author
     if commit.get("committedDate"):
-        human.append((commit["committedDate"], author))
-    human = [(parse_ts(t), who) for t, who in human]
-    last_human = max(t for t, _ in human).strftime("%Y-%m-%dT%H:%M:%SZ")
+        human.append((commit["committedDate"], commit_by, "commit"))
+    human = [(parse_ts(t), who, kind) for t, who, kind in human]
+    # Ties keep the earliest entry in the list above (opened, reviews, comments, commit).
+    last_t, last_who, last_kind = max(human, key=lambda h: h[0])
+    last_human = last_t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     last_request = {}
     for ev in node["timelineItems"]["nodes"]:
@@ -270,17 +280,23 @@ def shape(node, fp_pool, mt_pool, now):
             since = last_request.get(login) or (auto_fp_at if login == auto_fp else None) \
                 or (auto_mt_at if login == auto_mt else None)
             wait = rnd(days(now, since)) if since else None
-        # Latest human activity by anyone else after this person's latest review.
-        others = None
+        # Latest human activity by anyone else (and by the author) after this
+        # person's latest review.
+        others = author_since = None
         if review.get("submittedAt"):
-            after = [t for t, who in human if who != login and t > parse_ts(review["submittedAt"])]
-            others = rnd((now - max(after)).total_seconds() / 86400) if after else None
+            after = [(t, who) for t, who, _ in human if who != login and t > parse_ts(review["submittedAt"])]
+            others = rnd((now - max(t for t, _ in after)).total_seconds() / 86400) if after else None
+            by_author = [t for t, who in after if who == author]
+            author_since = rnd((now - max(by_author)).total_seconds() / 86400) if by_author else None
+        stand = standing.get(login) or {}
         reviewers.append({
             "login": login, "via": via, "pool": pool, "status": status,
             "reviewed": status == "Approved",
             "requestedNow": requested_now, "waitDays": wait,
             "lastReviewDays": rnd(days(now, review["submittedAt"])) if review.get("submittedAt") else None,
-            "othersActiveDays": others,
+            "othersActiveDays": others, "authorActiveDays": author_since,
+            "statusDays": rnd(days(now, stand["submittedAt"])) if stand.get("submittedAt") else None,
+            "dismissed": stand.get("state") == "DISMISSED",
         })
 
     if node["isDraft"]:
@@ -294,18 +310,26 @@ def shape(node, fp_pool, mt_pool, now):
     else:
         stage = "review"
 
-    rollup = (commit.get("statusCheckRollup") or {}).get("state")
+    roll = commit.get("statusCheckRollup") or {}
     checks = {"SUCCESS": "pass", "FAILURE": "fail", "ERROR": "fail",
-              "PENDING": "pending", "EXPECTED": "pending"}.get(rollup, "none")
+              "PENDING": "pending", "EXPECTED": "pending"}.get(roll.get("state"), "none")
+    ctx = roll.get("contexts") or {}
+    failed_checks = None
+    if "checkRunCountsByState" in ctx or "statusContextCountsByState" in ctx:
+        failed_checks = sum(x["count"] for x in ctx.get("checkRunCountsByState") or [] if x["state"] in FAILED_RUN_STATES) \
+            + sum(x["count"] for x in ctx.get("statusContextCountsByState") or [] if x["state"] in FAILED_CONTEXT_STATES)
+    for r in reviewers:
+        r["move"], r["moveWhy"] = whose_move(r, node["isDraft"])
 
     return {
         "number": num, "title": node["title"], "url": node["url"],
         "author": author, "authorKind": author_kind,
         "draft": node["isDraft"], "createdAt": node["createdAt"],
         "lastHumanActivityAt": last_human,
+        "lastHuman": {"login": last_who, "kind": last_kind, "isAuthor": last_who == author},
         "ageDays": rnd(days(now, node["createdAt"])),
         "idleDays": rnd(days(now, last_human)),
-        "checks": checks, "mergeable": node.get("mergeable") or "UNKNOWN",
+        "checks": checks, "failedChecks": failed_checks, "mergeable": node.get("mergeable") or "UNKNOWN",
         "conflict": node.get("mergeable") == "CONFLICTING",
         "stage": stage,
         "humanReviewed": reviewed_by_human, "reviewers": reviewers,
@@ -313,8 +337,49 @@ def shape(node, fp_pool, mt_pool, now):
     }
 
 
+def whose_move(r, draft):
+    """Whose move a reviewer row waits on: (who, why).
+
+    who is "author", "reviewer", "done" or "unclear". The rule reads only the
+    reviewer's standing review, whether GitHub lists them as requested now, and
+    who has been active on the PR since their latest review. It never guesses:
+    anything it cannot tell from those is "unclear".
+    """
+    status, since = r["status"], r["authorActiveDays"]
+    if r["reviewed"]:
+        return "done", "approved"
+    if draft:
+        return "author", "draft"
+    if r["requestedNow"]:
+        if r["lastReviewDays"] is None:
+            return "reviewer", "requested, no review yet"
+        return "reviewer", "re-requested after their review"
+    if status == "Changes requested":
+        if since is not None:
+            return "reviewer", "author active since their last review"
+        if r["othersActiveDays"] is not None:
+            return "unclear", "others active since their last review, author not"
+        return "author", "nothing from anyone since their last review"
+    if status == "Commented":
+        if r["othersActiveDays"] is not None:
+            return "unclear", "commented, not re-requested, PR active since"
+        return "unclear", "commented, not re-requested, nothing since"
+    return "unclear", "no standing review and not requested"
+
+
 def median(xs):
     return rnd(statistics.median(xs)) if xs else None
+
+
+def idle_ranges(idle):
+    """Exclusive ranges over unrounded idle days: <=7, (7, 14], (14, 30], >30."""
+    edges = (0,) + IDLE_BUCKETS
+    out = {}
+    for i, lo in enumerate(edges):
+        hi = edges[i + 1] if i + 1 < len(edges) else None
+        key = f"<={hi}d" if lo == 0 else (f"{lo}-{hi}d" if hi else f">{lo}d")
+        out[key] = sum(1 for x in idle if (lo == 0 or x > lo) and (hi is None or x <= hi))
+    return out
 
 
 def summarize(prs, now):
@@ -332,7 +397,11 @@ def summarize(prs, now):
         "mergePending": sum(1 for p in prs if p["mergeable"] == "UNKNOWN"),
         "drafts": sum(1 for p in prs if p["draft"]),
         "stages": {k: sum(1 for p in prs if p["stage"] == k) for k in STAGES},
+        # Cumulative (a PR idle 40 days is in all three); kept for tracking.
         "idleHuman": {f">{d}d": sum(1 for x in idle if x > d) for d in IDLE_BUCKETS},
+        # Non-overlapping ranges with the same boundaries; they sum to "open".
+        "idleHumanRanges": idle_ranges(idle),
+        "failingAndConflict": sum(1 for p in prs if p["checks"] == "fail" and p["conflict"]),
         "medianIdleHuman": median(idle),
         "truncated": sum(1 for p in prs if p["truncated"]),
     }
@@ -377,7 +446,9 @@ def people(prs, fp_pool, mt_pool):
             "prs": [{"number": n, "via": r["via"], "status": r["status"],
                      "reviewed": r["reviewed"], "requestedNow": r["requestedNow"],
                      "waitDays": r["waitDays"], "lastReviewDays": r["lastReviewDays"],
-                     "othersActiveDays": r["othersActiveDays"]}
+                     "othersActiveDays": r["othersActiveDays"], "authorActiveDays": r["authorActiveDays"],
+                     "statusDays": r["statusDays"], "dismissed": r["dismissed"],
+                     "move": r["move"], "moveWhy": r["moveWhy"]}
                     for n, r in sorted(rows.items(), key=order_key)],
         })
     return out

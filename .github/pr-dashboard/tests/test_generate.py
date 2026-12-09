@@ -31,8 +31,13 @@ def review(actor, state, at):
 
 def node(number=1, author="alice", draft=False, requested=(), reviews=(), comments=(), events=(),
          rollup="SUCCESS", mergeable="MERGEABLE", committed="2026-11-01T00:00:00Z",
-         created="2026-11-01T00:00:00Z", totals=None):
+         created="2026-11-01T00:00:00Z", totals=None, commit_author=None, contexts=None):
     totals = totals or {}
+    commit = {"committedDate": committed, "statusCheckRollup": {"state": rollup}}
+    if commit_author is not None:
+        commit["author"] = {"user": {"login": commit_author} if commit_author else None}
+    if contexts is not None:
+        commit["statusCheckRollup"]["contexts"] = contexts
     return {
         "number": number, "title": f"PR {number}", "url": f"https://x/{number}", "isDraft": draft,
         "createdAt": created, "mergeable": mergeable,
@@ -42,7 +47,7 @@ def node(number=1, author="alice", draft=False, requested=(), reviews=(), commen
         "reviews": {"totalCount": totals.get("reviews", len(reviews)), "nodes": list(reviews)},
         "comments": {"totalCount": totals.get("comments", len(comments)), "nodes": list(comments)},
         "recentComments": {"nodes": list(comments)},
-        "commits": {"nodes": [{"commit": {"committedDate": committed, "statusCheckRollup": {"state": rollup}}}]},
+        "commits": {"nodes": [{"commit": commit}]},
         "timelineItems": {"totalCount": totals.get("events", len(events)),
                           "nodes": [{"createdAt": at, "requestedReviewer": r} for r, at in events]},
     }
@@ -188,6 +193,70 @@ class ShapeTest(unittest.TestCase):
         r = self.shape(node(reviews=rv, committed="2026-12-06T00:00:00Z"))["reviewers"][0]
         self.assertEqual(r["othersActiveDays"], 4.0)  # a head commit counts as the author's
 
+    def test_last_human_activity_actor_and_kind(self):
+        rv = [review(user("fp1"), "COMMENTED", "2026-12-01T00:00:00Z")]
+        bob = {"author": user("bob"), "body": "", "createdAt": "2026-12-03T00:00:00Z"}
+        lh = lambda **kw: self.shape(node(**kw))["lastHuman"]
+        self.assertEqual(lh(), {"login": "alice", "kind": "opened", "isAuthor": True})  # commit ties creation
+        self.assertEqual(lh(reviews=rv), {"login": "fp1", "kind": "review", "isAuthor": False})
+        self.assertEqual(lh(reviews=rv, comments=[bob]), {"login": "bob", "kind": "comment", "isAuthor": False})
+        self.assertEqual(lh(reviews=rv, comments=[bob], committed="2026-12-04T00:00:00Z"),
+                         {"login": "alice", "kind": "commit", "isAuthor": True})
+        bot_c = {"author": bot("coderabbitai"), "body": "", "createdAt": "2026-12-09T00:00:00Z"}
+        self.assertEqual(lh(reviews=rv, comments=[bot_c])["login"], "fp1")  # bots never count
+
+    def test_head_commit_attributed_to_its_author(self):
+        rv = [review(user("fp1"), "CHANGES_REQUESTED", "2026-12-01T00:00:00Z")]
+        # The reviewer pushed the head commit themselves: nobody else was active.
+        p = self.shape(node(reviews=rv, committed="2026-12-06T00:00:00Z", commit_author="fp1"))
+        r = p["reviewers"][0]
+        self.assertEqual(p["lastHuman"], {"login": "fp1", "kind": "commit", "isAuthor": False})
+        self.assertEqual((r["othersActiveDays"], r["authorActiveDays"]), (None, None))
+        self.assertEqual(r["move"], "author")
+        # A third person's commit counts as someone else, not as the author.
+        r = self.shape(node(reviews=rv, committed="2026-12-06T00:00:00Z", commit_author="carol"))["reviewers"][0]
+        self.assertEqual((r["othersActiveDays"], r["authorActiveDays"], r["move"]), (4.0, None, "unclear"))
+        # GitHub could not resolve a login: the PR author.
+        p = self.shape(node(reviews=rv, committed="2026-12-06T00:00:00Z", commit_author=""))
+        self.assertEqual(p["lastHuman"]["login"], "alice")
+        self.assertEqual(p["reviewers"][0]["authorActiveDays"], 4.0)
+
+    def test_whose_move(self):
+        cr = lambda at="2026-12-01T00:00:00Z": [review(user("fp1"), "CHANGES_REQUESTED", at)]
+        cm = [review(user("fp1"), "COMMENTED", "2026-12-01T00:00:00Z")]
+        bob = {"author": user("bob"), "body": "", "createdAt": "2026-12-03T00:00:00Z"}
+        cases = [
+            (dict(requested=[user("fp1")]), "reviewer", "requested, no review yet"),
+            (dict(requested=[user("fp1")], draft=True), "author", "draft"),
+            (dict(requested=[user("fp1")], reviews=cm), "reviewer", "re-requested after their review"),
+            (dict(reviews=[review(user("fp1"), "APPROVED", "2026-12-01T00:00:00Z")], draft=True), "done", "approved"),
+            (dict(reviews=cr(), committed="2026-12-05T00:00:00Z"), "reviewer", "author active since their last review"),
+            (dict(reviews=cr()), "author", "nothing from anyone since their last review"),
+            (dict(reviews=cr(), comments=[bob]), "unclear", "others active since their last review, author not"),
+            (dict(reviews=cm, comments=[bob]), "unclear", "commented, not re-requested, PR active since"),
+            (dict(reviews=cm), "unclear", "commented, not re-requested, nothing since"),
+            (dict(reviews=[review(user("fp1"), "DISMISSED", "2026-12-01T00:00:00Z")]), "unclear",
+             "no standing review and not requested"),
+        ]
+        for kw, who, why in cases:
+            r = self.shape(node(**kw))["reviewers"][0]
+            self.assertEqual((r["move"], r["moveWhy"]), (who, why), kw)
+
+    def test_status_time_is_the_standing_review(self):
+        n = node(reviews=[review(user("mt1"), "APPROVED", "2026-11-03T00:00:00Z"),
+                          review(user("mt1"), "COMMENTED", "2026-11-05T00:00:00Z")])
+        r = self.shape(n)["reviewers"][0]
+        self.assertEqual((r["statusDays"], r["lastReviewDays"], r["dismissed"]), (37.0, 35.0, False))
+        r = self.shape(node(reviews=[review(user("mt1"), "DISMISSED", "2026-11-03T00:00:00Z")]))["reviewers"][0]
+        self.assertEqual((r["status"], r["dismissed"]), ("Pending", True))
+
+    def test_failed_check_count(self):
+        ctx = {"checkRunCountsByState": [{"state": "FAILURE", "count": 2}, {"state": "TIMED_OUT", "count": 1},
+                                         {"state": "SUCCESS", "count": 9}, {"state": "SKIPPED", "count": 3}],
+               "statusContextCountsByState": [{"state": "ERROR", "count": 1}, {"state": "PENDING", "count": 4}]}
+        self.assertEqual(self.shape(node(rollup="FAILURE", contexts=ctx))["failedChecks"], 4)
+        self.assertIsNone(self.shape(node())["failedChecks"])  # no counts read
+
     def test_forged_comment_gives_no_wait_fallback(self):
         n = node(requested=[user("fp2")],
                  comments=[auto_comment(fp="fp2", author=user("mallory"), association="NONE")])
@@ -235,6 +304,25 @@ class ShapeTest(unittest.TestCase):
                for n, c in ((1, "2026-12-02T23:00:00Z"), (2, "2026-12-03T01:00:00Z"))]
         self.assertEqual([p["idleDays"] for p in prs], [7.0, 7.0])
         self.assertEqual(g.summarize(prs, NOW)["idleHuman"][">7d"], 1)
+
+    def test_idle_ranges_exclusive_and_sum_to_open(self):
+        # Idle exactly 7, 14 and 30 days, a hair over each, 0 and 100 days.
+        idle_days = (0, 7, 7.01, 14, 14.01, 30, 30.01, 100)
+        prs = []
+        for i, d in enumerate(idle_days):
+            ts = datetime.fromtimestamp(NOW.timestamp() - d * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            prs.append(self.shape(node(number=i, created=ts, committed=ts)))
+        s = g.summarize(prs, NOW)
+        self.assertEqual(s["idleHumanRanges"], {"<=7d": 2, "7-14d": 2, "14-30d": 2, ">30d": 2})
+        self.assertEqual(sum(s["idleHumanRanges"].values()), s["open"])
+        self.assertEqual(s["idleHuman"], {">7d": 6, ">14d": 4, ">30d": 2})  # cumulative figures unchanged
+        self.assertEqual(s["idleHumanRanges"][">30d"], s["idleHuman"][">30d"])
+
+    def test_failing_and_conflict_overlap_count(self):
+        prs = [self.shape(node(number=1, rollup="FAILURE", mergeable="CONFLICTING")),
+               self.shape(node(number=2, rollup="FAILURE")), self.shape(node(number=3, mergeable="CONFLICTING"))]
+        s = g.summarize(prs, NOW)
+        self.assertEqual((s["failing"], s["conflicts"], s["failingAndConflict"]), (2, 2, 1))
 
     def test_truncation_flagged(self):
         p = self.shape(node(totals={"req": 31, "reviews": 101, "comments": 101, "events": 101}))
@@ -355,6 +443,18 @@ class RenderTest(unittest.TestCase):
         for t in ("<script></script>", self.TEMPLATE.replace("null;", "null;/*__DATA__*/null;")):
             with self.assertRaises(RuntimeError):
                 g.render(t, {})
+
+    def test_template_labels(self):
+        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        for label in ("CI passing", "CI failing", "CI running", "no CI", "merge conflict", "merge check pending",
+                      "Not reviewed yet", "Next move", "On the PR", "What do these columns mean?"):
+            self.assertIn(label, page)
+        for old in ('"passing"', '"failing"', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
+            self.assertNotIn(old, page)
+        # Every whose-move value the generator can emit has a label on the page.
+        for who in ("reviewer", "author", "unclear", "done"):
+            self.assertRegex(page, rf"\b{who}: \[")
 
     def test_real_template_has_one_placeholder(self):
         with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
