@@ -119,7 +119,7 @@
 <p class="stale" id="stale" role="alert" hidden></p>
 
 <div class="cards" id="cards"></div>
-<p class="sub" style="margin:8px 0 0;font-size:12px">Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). The stage and idle panels below do not overlap: each PR is in exactly one bar.</p>
+<p class="sub" style="margin:8px 0 0;font-size:12px">Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). Within each panel, categories do not overlap: every PR is in one stage and one idle range.</p>
 <div class="row">
   <div class="panel"><h3>PRs by stage</h3><div id="stages"></div><p class="note" id="stageNote"></p></div>
   <div class="panel"><h3>Idle (human activity)</h3><div id="idle"></div><p class="note" id="idleNote"></p></div>
@@ -135,11 +135,11 @@
   <dt>Auto / manual</dt><dd>Auto: named by the reviewer auto-assign comment. Manual: requested or reviewing some other way.</dd>
   <dt>Failing / conflicted</dt><dd>Awaiting PRs whose CI is failing or that have a merge conflict.</dd>
   <dt>Pull request</dt><dd>Expanded rows: title, author, age in days, stage, CI and merge state.</dd>
-  <dt>Their review</dt><dd>This person's standing review and when (Not reviewed yet, Commented, Changes requested, Approved, Review dismissed), when they were requested, and auto or manual. A yellow bar marks awaiting rows; grey rows are approved (done).</dd>
-  <dt>Next move</dt><dd>Reviewer: requested and not reviewed since, or the author was active after their changes request. Author: draft, or changes requested and nobody active since. Unclear: the data cannot say (for example they commented and were not re-requested). Done: approved.</dd>
-  <dt>On the PR</dt><dd>The other reviewers and their review, and the latest human activity: who (the author or a login), what (opened, commit, comment, review) and how long ago.</dd>
+  <dt>Their review</dt><dd>This person's standing review and when (Not reviewed yet, Commented, Changes requested, Approved, Review dismissed), when they were requested ("re-requested" only when the request is later than their latest review), and auto-assigned or assigned manually. A yellow bar marks awaiting rows; grey rows are approved.</dd>
+  <dt>Next move</dt><dd>Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request. Author: draft, or changes requested and nobody active since. Unclear: the data cannot say (for example they commented and were not re-requested, or they commented while GitHub still lists them as requested, or only a merge of the base branch happened since). No action: they approved.</dd>
+  <dt>On the PR</dt><dd>The other reviewers and their review, and the latest human activity: who (the author, a login, or "this reviewer"), what (opened, commit, merge commit, comment, review) and how long ago. For a commit the time is its commit date, not when it was pushed.</dd>
   <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved (a maintainer approved).</dd>
-  <dt>CI pills</dt><dd>CI passing, CI failing (with the number of failed checks), CI running, no CI: the head commit's check rollup.</dd>
+  <dt>CI pills</dt><dd>CI passing, CI failing, CI running, no CI: GitHub's check rollup for the head commit. CI failing (N): N unsuccessful checks (failed, timed out, cancelled, startup failure or action required, plus failed or errored status contexts). CI needs action (N): every unsuccessful check is waiting for someone to act (for example DCO); still counted as failing CI in the cards and filters.</dd>
   <dt>Merge pills</dt><dd>merge conflict: GitHub says the PR conflicts with its base. merge check pending: GitHub has not finished computing that yet.</dd>
 </dl></details>
 <div class="people-head" aria-hidden="true"><div>Reviewer</div><div>Awaiting</div><div>Requested now</div><div>Oldest wait</div><div>Median wait</div><div>Auto</div><div>Manual</div><div>Failing / conflicted (awaiting)</div></div>
@@ -184,15 +184,19 @@ const person = (l, kind) => kind === "user" ? `<a href="https://github.com/${enc
 const prLink = p => `<a href="${esc(p.url)}">#${p.number}</a>`;
 
 const CHECKS = {
-  pass: ["ok", "CI passing", "Every check on the head commit passed"],
-  fail: ["bad", "CI failing", "At least one check on the head commit failed"],
-  pending: ["warn", "CI running", "Checks on the head commit are still running or expected"],
-  none: ["mute", "no CI", "No checks reported on the head commit"],
+  pass: ["ok", "CI passing", "GitHub reports the head commit's check rollup as successful"],
+  fail: ["bad", "CI failing", "GitHub reports the head commit's check rollup as failing"],
+  pending: ["warn", "CI running", "GitHub reports the head commit's check rollup as pending"],
+  none: ["mute", "no CI", "GitHub reports no check rollup for the head commit"],
 };
 function checksCell(p) {
   const [cls, label, tip] = CHECKS[p.checks];
   const n = p.checks === "fail" && p.failedChecks ? p.failedChecks : 0;
-  let h = `<span class="pill ${cls}" title="${n ? `${n} check${n > 1 ? "s" : ""} failed on the head commit` : tip}">${label}${n ? ` (${n})` : ""}</span>`;
+  let h;
+  if (n && p.checksNeedAction)
+    h = `<span class="pill warn" title="${n} check${n > 1 ? "s are" : " is"} waiting for someone to act (for example DCO or a workflow approval). The PR is still counted under failing CI in the cards and filters.">CI needs action (${n})</span>`;
+  else
+    h = `<span class="pill ${cls}" title="${n ? `${n} check${n > 1 ? "s" : ""} failed, timed out, ${n > 1 ? "were" : "was"} cancelled or need${n > 1 ? "" : "s"} action` : tip}">${label}${n ? ` (${n})` : ""}</span>`;
   if (p.conflict) h += `<span class="pill bad" title="GitHub reports a merge conflict with the base branch">merge conflict</span>`;
   else if (p.mergeable === "UNKNOWN") h += `<span class="pill mute" title="GitHub has not finished checking whether this PR merges cleanly">merge check pending</span>`;
   return h;
@@ -264,16 +268,20 @@ function reviewStatus(r) {
   return ["mute", "Not reviewed yet"];
 }
 function requestText(r) {
-  const again = r.lastReviewDays != null;
-  if (r.requestedNow) return r.waitDays == null ? (again ? "re-requested, date unknown" : "requested, date unknown")
-                                                 : `${again ? "re-requested" : "requested"}${ago(r.waitDays)}`;
+  if (r.requestedNow) {
+    // "re-requested" only when the request is later than their latest review.
+    if (r.waitDays == null) return "requested, date unknown";
+    if (r.reRequested) return `re-requested${ago(r.waitDays)}`;
+    return `requested${ago(r.waitDays)}` + (r.lastReviewDays != null ? ", before their latest review" : "");
+  }
   return r.reviewed ? "" : "not re-requested";
 }
-const MOVE = {reviewer: ["warn", "Reviewer"], author: ["info", "Author"], unclear: ["mute", "Unclear"], done: ["ok", "Done"]};
-const KIND = {opened: w => `opened by ${w}`, commit: w => `commit by ${w}`, comment: w => `comment by ${w}`, review: w => `review by ${w}`};
-function lastActivity(p) {
+const MOVE = {reviewer: ["warn", "Reviewer"], author: ["info", "Author"], unclear: ["mute", "Unclear"], done: ["ok", "No action"]};
+const KIND = {opened: w => `opened by ${w}`, commit: w => `commit by ${w}`, merge: w => `merge commit by ${w}`, comment: w => `comment by ${w}`, review: w => `review by ${w}`};
+function lastActivity(p, login) {
   const lh = p.lastHuman;
-  return `${KIND[lh.kind](lh.isAuthor ? "author" : esc(lh.login))}${ago(p.idleDays)}`;
+  const who = lh.isAuthor ? "author" : esc(lh.login) + (lh.login === login ? " (this reviewer)" : "");
+  return `${KIND[lh.kind](who)}${ago(p.idleDays)}`;
 }
 function othersText(p, login) {
   const os = p.reviewers.filter(o => o.login !== login);
@@ -289,10 +297,10 @@ function personHtml(u) {
     return `<tr class="${r.reviewed ? "done" : "awaiting"}"><td class="num">${prLink(p)}</td>
       <td class="pr-title">${esc(p.title)}${p.draft ? ' <span class="pill mute">draft</span>' : ""}${truncCell(p)}
         <div class="meta">by ${person(p.author, p.authorKind)} &middot; ${d1(p.ageDays)}d old &middot; ${stageCell(p)} ${checksCell(p)}</div></td>
-      <td data-l="Their review"><span class="sr">${r.reviewed ? "Done." : "Awaiting."} </span><span class="st ${scls}">${stxt}</span>
-        <div class="why">${[req, r.via === "auto" ? "auto-assigned" : "manual"].filter(Boolean).join(" &middot; ")}</div></td>
+      <td data-l="Their review"><span class="sr">${r.reviewed ? "Approved, no action." : "Awaiting."} </span><span class="st ${scls}">${stxt}</span>
+        <div class="why">${[req, r.via === "auto" ? "auto-assigned" : "assigned manually"].filter(Boolean).join(" &middot; ")}</div></td>
       <td data-l="Next move"><span class="pill ${mcls}">${mtxt}</span><div class="why">${esc(r.moveWhy)}</div></td>
-      <td data-l="On the PR"><div class="why">${othersText(p, u.login)}</div><div class="why">last: ${lastActivity(p)}</div></td></tr>`;
+      <td data-l="On the PR"><div class="why">${othersText(p, u.login)}</div><div class="why">last: ${lastActivity(p, u.login)}</div></td></tr>`;
   }).join("");
   const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span class="lbl">${label}</span></div>`;
   const waitNote = u.unknownWait ? ` (${u.unknownWait} with no request date)` : "";
