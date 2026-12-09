@@ -3,16 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>valkey-search PR review queue</title>
 <style>
   :root {
     --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --card: #f6f8fa;
-    --link: #0969da; --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --info: #8250df;
+    --link: #0969da; --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --info: #8250df; --p4: #0550ae;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --card: #151b23;
-      --link: #4493f8; --ok: #3fb950; --bad: #f85149; --warn: #d29922; --info: #ab7df8;
+      --link: #4493f8; --ok: #3fb950; --bad: #f85149; --warn: #d29922; --info: #ab7df8; --p4: #79c0ff;
     }
   }
   * { box-sizing: border-box; }
@@ -20,89 +21,110 @@
          font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
   a { color: var(--link); text-decoration: none; }
   a:hover { text-decoration: underline; }
+  p a, footer a { text-decoration: underline; }
   h1 { font-size: 22px; margin: 0 0 4px; }
   h2 { font-size: 17px; margin: 32px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
   .sub { color: var(--muted); margin: 0 0 16px; }
-  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .stale { color: var(--bad); font-weight: 600; margin: 0 0 12px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
   .card .v { font-size: 24px; font-weight: 600; }
   .card .k { color: var(--muted); font-size: 12px; }
-  .row { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 16px; }
-  .panel { flex: 1 1 300px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
+  .panel { flex: 1 1 280px; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
   .panel h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
-  .bar { display: grid; grid-template-columns: 130px 1fr 36px; align-items: center; gap: 8px; margin: 3px 0; }
-  .bar .track { background: var(--line); border-radius: 4px; height: 10px; overflow: hidden; }
-  .bar .fill { height: 100%; border-radius: 4px; }
+  .panel .note { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+  .bar { display: grid; grid-template-columns: minmax(80px, 130px) 1fr 36px; align-items: center; gap: 8px; margin: 3px 0; }
+  .bar .track { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; height: 10px; overflow: hidden; }
+  .bar .fill { height: 100%; }
   .bar .n { text-align: right; font-variant-numeric: tabular-nums; }
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
-  th.sort { cursor: pointer; user-select: none; }
-  th.sort:hover { color: var(--fg); }
-  th.asc::after { content: " \25B2"; } th.desc::after { content: " \25BC"; }
+  th button { all: unset; cursor: pointer; }
+  th button:hover { color: var(--fg); }
+  th button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  th[aria-sort=ascending] button::after { content: " \25B2"; }
+  th[aria-sort=descending] button::after { content: " \25BC"; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .wrap { overflow-x: auto; }
   .pill { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 12px; line-height: 18px;
           border: 1px solid currentColor; white-space: nowrap; margin: 1px 2px 1px 0; }
   .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
   .info { color: var(--info); } .mute { color: var(--muted); }
-  .pr-title { max-width: 520px; }
+  .pr-title { min-width: 220px; max-width: 520px; }
+  .people-head, details.person > summary { display: grid; gap: 8px; align-items: center;
+     grid-template-columns: minmax(130px, 1.4fr) repeat(7, minmax(60px, 1fr)); }
+  .people-head { padding: 0 12px 0 26px; font-size: 12px; color: var(--muted); font-weight: 600; }
   details.person { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; background: var(--card); }
-  details.person > summary { cursor: pointer; padding: 8px 12px; display: grid;
-     grid-template-columns: 170px repeat(6, minmax(80px, 1fr)); gap: 8px; align-items: center; list-style: none; }
+  details.person > summary { cursor: pointer; padding: 8px 12px 8px 26px; list-style: none; position: relative; }
   details.person > summary::-webkit-details-marker { display: none; }
-  details.person > summary::before { content: "\25B6"; font-size: 9px; color: var(--muted); position: absolute; margin-left: -10px; }
+  details.person > summary::before { content: "\25B6"; font-size: 9px; color: var(--muted); position: absolute; left: 10px; top: 13px; }
   details.person[open] > summary::before { content: "\25BC"; }
-  details.person > summary .who { font-weight: 600; }
-  details.person .inner { padding: 0 12px 10px; background: var(--bg); border-top: 1px solid var(--line); }
-  .head { display: grid; grid-template-columns: 170px repeat(6, minmax(80px, 1fr)); gap: 8px;
-          padding: 0 12px; font-size: 12px; color: var(--muted); font-weight: 600; }
-  .stat b { font-size: 15px; } .stat span { color: var(--muted); font-size: 12px; }
+  details.person > summary:focus-visible { outline: 2px solid var(--link); }
+  .who { font-weight: 600; overflow-wrap: anywhere; }
+  .stat b { font-size: 15px; }
+  .stat .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  details.person .inner { padding: 0 12px 10px; background: var(--bg); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
   .filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; align-items: center; }
-  input, select { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; }
-  input[type=search] { min-width: 260px; }
+  input, select { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; max-width: 100%; }
+  input[type=search] { width: 280px; }
   .count { color: var(--muted); margin-left: auto; }
   .poolhdr { margin: 14px 0 4px; font-weight: 600; color: var(--muted); }
   footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
+  @media (max-width: 760px) {
+    body { padding: 12px; }
+    .people-head { display: none; }
+    details.person > summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    details.person > summary .who { grid-column: 1 / -1; }
+    .stat { display: flex; flex-direction: column; }
+    .stat .lbl { position: static; width: auto; height: auto; clip: auto; color: var(--muted); font-size: 11px; order: 2; }
+    input[type=search] { width: 100%; }
+    .count { margin-left: 0; }
+  }
 </style>
 </head>
 <body>
 <h1>valkey-search PR review queue</h1>
 <p class="sub" id="sub"></p>
+<p class="stale" id="stale" role="alert" hidden></p>
 
 <div class="cards" id="cards"></div>
 <div class="row">
   <div class="panel"><h3>PRs by priority (from the triage board)</h3><div id="pri"></div></div>
   <div class="panel"><h3>PRs by stage</h3><div id="stages"></div></div>
-  <div class="panel"><h3>Idle (no update in)</h3><div id="idle"></div></div>
+  <div class="panel"><h3>Idle (human activity)</h3><div id="idle"></div><p class="note" id="idleNote"></p></div>
 </div>
 
 <h2>Reviewer queues</h2>
-<p class="sub">Awaiting = assigned and not yet Reviewed (approved on GitHub or marked <code>/reviewed</code> on the board).
-  Wait = days since the person was last requested on that PR. AI reviewers are excluded. Click a person to see their PRs.</p>
-<div class="head"><div>Reviewer</div><div>Awaiting</div><div>Oldest wait</div><div>Median wait</div><div>Auto</div><div>Manual</div><div>Failing / conflicted</div></div>
+<p class="sub">Awaiting = on the person's queue and not yet Reviewed (approved on GitHub, or marked <code>/reviewed</code> on the board).
+  Requested now = awaiting rows where GitHub currently lists them as a requested reviewer. Wait = days since their latest review request,
+  counted for requested-now rows only; a person who reviewed and was not re-requested shows when they last reviewed instead.
+  AI reviewers are excluded. Expand a person to see their PRs.</p>
+<div class="people-head" aria-hidden="true"><div>Reviewer</div><div>Awaiting</div><div>Requested now</div><div>Oldest wait</div><div>Median wait</div><div>Auto</div><div>Manual</div><div>Failing / conflicted (awaiting)</div></div>
 <div id="people"></div>
 
 <h2>All open PRs</h2>
 <div class="filters">
-  <input type="search" id="q" placeholder="Filter by #, title, author or reviewer">
-  <select id="fPri"><option value="">Any priority</option><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option value="unset">Unset</option></select>
-  <select id="fStage"><option value="">Any stage</option></select>
-  <select id="fChecks"><option value="">Any checks</option><option value="pass">Passing</option><option value="fail">Failing</option><option value="pending">Running</option><option value="none">Not reported</option><option value="conflict">Merge conflict</option></select>
+  <input type="search" id="q" aria-label="Filter PRs by number, title, author or reviewer" placeholder="Filter: #number, title, author or reviewer">
+  <select id="fPri" aria-label="Priority"><option value="">Any priority</option><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option value="unset">Unset</option></select>
+  <select id="fStage" aria-label="Stage"><option value="">Any stage</option></select>
+  <select id="fChecks" aria-label="Checks"><option value="">Any checks</option><option value="pass">Passing</option><option value="fail">Failing</option><option value="pending">Running</option><option value="none">Not reported</option><option value="conflict">Merge conflict</option></select>
   <label><input type="checkbox" id="fDraft" checked> include drafts</label>
-  <span class="count" id="count"></span>
+  <span class="count" id="count" aria-live="polite"></span>
 </div>
 <div class="wrap"><table id="prs">
   <thead><tr>
-    <th class="sort num" data-k="number">PR</th>
-    <th class="sort" data-k="title">Title</th>
-    <th class="sort" data-k="author">Author</th>
-    <th class="sort num" data-k="ageDays">Age (d)</th>
-    <th class="sort num" data-k="idleDays">Idle (d)</th>
-    <th class="sort" data-k="reviewersText">Reviewers</th>
-    <th class="sort" data-k="checksRank">Checks</th>
-    <th class="sort" data-k="priorityRank">Priority</th>
-    <th class="sort" data-k="stageRank">Stage</th>
+    <th class="num" data-k="number"><button type="button">PR</button></th>
+    <th data-k="title"><button type="button">Title</button></th>
+    <th data-k="author"><button type="button">Author</button></th>
+    <th class="num" data-k="ageDays"><button type="button">Age (d)</button></th>
+    <th class="num" data-k="idleSort"><button type="button">Idle (d)</button></th>
+    <th data-k="reviewersText"><button type="button">Reviewers</button></th>
+    <th data-k="checksRank"><button type="button">Checks</button></th>
+    <th data-k="priorityRank"><button type="button">Priority</button></th>
+    <th data-k="stageRank"><button type="button">Stage</button></th>
   </tr></thead>
   <tbody></tbody>
 </table></div>
@@ -113,81 +135,109 @@
 const DATA = /*__DATA__*/null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const d1 = x => x == null ? "-" : (x < 10 ? x.toFixed(1) : Math.round(x));
+const d1 = x => x == null ? "-" : (x < 10 ? x.toFixed(1) : String(Math.round(x)));
+const dd = x => x == null ? "-" : d1(x) + "d";
 const STAGE_ORDER = ["draft", "review", "changes", "maintainer", "approved"];
 const STAGE_CLASS = {draft: "mute", review: "info", changes: "bad", maintainer: "warn", approved: "ok"};
+const STATUS = {"Approved": ["ok", "approved"], "Changes requested": ["bad", "changes"], "Commented": ["info", "commented"], "Pending": ["mute", "pending"]};
+const L = DATA.stageLabels;
 const prByNum = Object.fromEntries(DATA.prs.map(p => [p.number, p]));
-const ghUser = l => `<a href="https://github.com/${esc(l)}">${esc(l)}</a>`;
+const person = (l, kind) => kind === "user" ? `<a href="https://github.com/${encodeURIComponent(l)}">${esc(l)}</a>` : esc(l);
 const prLink = p => `<a href="${esc(p.url)}">#${p.number}</a>`;
 
 function checksCell(p) {
   const c = {pass: ["ok", "passing"], fail: ["bad", "failing"], pending: ["warn", "running"], none: ["mute", "none"]}[p.checks];
   let h = `<span class="pill ${c[0]}">${c[1]}</span>`;
   if (p.conflict) h += `<span class="pill bad">conflict</span>`;
+  else if (p.mergeable === "UNKNOWN") h += `<span class="pill mute">merge pending</span>`;
   return h;
 }
 const priCell = p => p.priority ? `<span class="pill ${p.priority === 1 ? "bad" : p.priority === 2 ? "warn" : "mute"}">P${p.priority}</span>` : `<span class="mute">-</span>`;
-const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(p.stageLabel)}${p.stageOverride ? " (set)" : ""}</span>`;
-const STATUS_CLASS = {"Approved": "ok", "Changes requested": "bad", "Commented": "info", "Pending": "mute"};
+const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(L[p.stage])}${p.stageOverride ? " (set)" : ""}</span>`;
 function reviewerCell(p) {
   if (!p.reviewers.length) return `<span class="mute">none</span>`;
-  return p.reviewers.map(r => `<span class="pill ${STATUS_CLASS[r.status]}" title="${esc(r.pool)}, ${r.via}, ${esc(r.status)}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}</span>`).join("");
+  return p.reviewers.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${STATUS[r.status][1]}</span>`).join("");
 }
+const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Only part of this PR's ${esc(p.truncated.join(", "))} was read">partial data</span>` : "";
 
-// Header and top-level stats.
+// Header, freshness and top-level stats.
 const S = DATA.summary;
-$("sub").innerHTML = `Open pull requests in <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>. Generated ${esc(DATA.generatedAt)}.
-  Priority, stage overrides and <code>/reviewed</code> marks come from the <a href="https://github.com/${esc(DATA.repo)}/issues/${DATA.boardIssue}">Reviewer Triage Board</a>
-  (board last run ${esc(DATA.boardLastRun || "unknown")}).`;
+$("sub").innerHTML = `Open pull requests in <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>.
+  Generated ${esc(DATA.generatedAt)} (<span id="ago"></span>). Priority, stage overrides, claims and <code>/reviewed</code> marks come from the
+  <a href="https://github.com/${esc(DATA.repo)}/issues/${DATA.boardIssue}">Reviewer Triage Board</a> (board last run ${esc(DATA.boardLastRun || "unknown")}).`;
+function freshness() {
+  const mins = Math.max(0, Math.round((Date.now() - Date.parse(DATA.generatedAtIso)) / 60000));
+  $("ago").textContent = mins < 60 ? `${mins} min ago` : `${Math.floor(mins / 60)} h ${mins % 60} min ago`;
+  const st = $("stale");
+  st.hidden = mins <= 60;
+  st.textContent = `This page is ${$("ago").textContent.replace(" ago", "")} old. It normally refreshes every 20 minutes, so the update job may be failing.`;
+}
+freshness();
+setInterval(freshness, 60000);
+
 const cards = [
   [S.open, "open PRs"],
-  [d1(S.medianAge) + "d", "median age"],
-  [S.oldest ? `<a href="${esc(S.oldest.url)}">${d1(S.oldest.ageDays)}d</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
+  [dd(S.medianAge), "median age"],
+  [S.oldest ? `<a href="${esc(S.oldest.url)}">${dd(S.oldest.ageDays)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
   [S.noHumanReview, "no human review (non-draft)"],
   [S.failing, "failing CI"],
-  [S.conflicts, "merge conflicts"],
+  [S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "")],
   [S.drafts, "drafts"],
   [S.stages.maintainer, "ready for maintainer"],
   [S.stages.approved, "approved"],
+  [dd(S.medianIdleHuman), "median idle (human)"],
 ];
-$("cards").innerHTML = cards.map(([v, k]) => `<div class="card"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
+$("cards").innerHTML = cards.map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
 
-function bars(el, entries, colors) {
-  const max = Math.max(1, ...entries.map(e => e[1]));
-  $(el).innerHTML = entries.map(([k, n], i) => `<div class="bar"><div>${esc(k)}</div>
-    <div class="track"><div class="fill" style="width:${100 * n / max}%;background:var(--${colors[i] || "link"})"></div></div>
+// Bars are scaled to the number of open PRs, so they read as shares.
+function bars(el, entries) {
+  const total = Math.max(1, S.open);
+  $(el).innerHTML = entries.map(([k, n, color]) => `<div class="bar" role="group" aria-label="${esc(k)}: ${n}"><div>${esc(k)}</div>
+    <div class="track"><div class="fill" style="width:${100 * n / total}%;background:var(--${color})"></div></div>
     <div class="n">${n}</div></div>`).join("");
 }
-bars("pri", Object.entries(S.priority).map(([k, n]) => [k === "unset" ? "Unset" : k, n]), ["bad", "warn", "info", "muted", "line"]);
-bars("stages", STAGE_ORDER.map(k => [DATA.prs.find(p => p.stage === k)?.stageLabel || k, S.stages[k]]), ["muted", "info", "bad", "warn", "ok"]);
-bars("idle", Object.entries(S.idle).map(([k, n]) => [k, n]), ["warn", "warn", "bad"]);
+bars("pri", [["P1", S.priority.P1, "bad"], ["P2", S.priority.P2, "warn"], ["P3", S.priority.P3, "info"],
+             ["P4", S.priority.P4, "p4"], ["Unset", S.priority.unset, "muted"]]);
+bars("stages", STAGE_ORDER.map((k, i) => [L[k], S.stages[k], ["muted", "info", "bad", "warn", "ok"][i]]));
+bars("idle", Object.entries(S.idleHuman).map(([k, n], i) => [`over ${k.slice(1)}`, n, ["warn", "warn", "bad"][i]]));
+$("idleNote").textContent = `Days since the latest non-bot review, non-bot comment or head commit. `
+  + `The board's "stale" badge uses GitHub's updatedAt, which bots also move: ${S.boardStale} PRs not updated in 7+ days.`;
 
 // Reviewer queues.
+function waitCell(r) {
+  if (r.reviewed) return `<span class="mute">-</span>`;
+  if (r.requestedNow) return r.waitDays == null ? `<span class="mute">unknown</span>` : d1(r.waitDays);
+  if (r.lastReviewDays != null) return `<span class="mute">reviewed ${d1(r.lastReviewDays)}d ago, not re-requested</span>`;
+  return `<span class="mute">claimed, no date</span>`;
+}
 function personHtml(u) {
   const rows = u.prs.map(r => {
     const p = prByNum[r.number];
     const how = (r.via === "claim" ? "claimed" : r.via) + (r.claim && r.via !== "claim" ? " + claimed" : "");
-    return `<tr><td class="num">${prLink(p)}</td><td class="pr-title">${esc(p.title)}${p.draft ? ' <span class="pill mute">draft</span>' : ""}</td>
-      <td>${ghUser(p.author)}</td><td class="num">${d1(p.ageDays)}</td><td class="num">${r.reviewed ? '<span class="mute">-</span>' : d1(r.waitDays)}</td>
+    return `<tr><td class="num">${prLink(p)}</td><td class="pr-title">${esc(p.title)}${p.draft ? ' <span class="pill mute">draft</span>' : ""}${truncCell(p)}</td>
+      <td>${person(p.author, p.authorKind)}</td><td class="num">${d1(p.ageDays)}</td><td class="num">${waitCell(r)}</td>
       <td>${how}</td><td>${checksCell(p)}</td><td>${priCell(p)}</td>
-      <td><span class="pill ${STATUS_CLASS[r.status]}">${esc(r.status)}</span></td>
+      <td><span class="pill ${STATUS[r.status][0]}">${STATUS[r.status][1]}</span></td>
       <td>${r.reviewed ? '<span class="pill ok">reviewed</span>' : '<span class="pill warn">awaiting</span>'}</td></tr>`;
   }).join("");
-  const stat = (v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b></div>`;
+  const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span class="lbl">${label}</span></div>`;
+  const waitNote = u.unknownWait ? ` (${u.unknownWait} with no request date)` : "";
   return `<details class="person"><summary>
       <div class="who">${esc(u.login)}</div>
-      ${stat(u.awaiting, u.awaiting >= 20 ? "bad" : u.awaiting >= 10 ? "warn" : "")}
-      ${stat(u.oldestWait == null ? "-" : d1(u.oldestWait) + "d")}
-      ${stat(u.medianWait == null ? "-" : d1(u.medianWait) + "d")}
-      ${stat(u.auto)}${stat(u.manual)}${stat(u.unhealthy, u.unhealthy ? "bad" : "")}
+      ${stat("awaiting", u.awaiting, u.awaiting >= 20 ? "bad" : u.awaiting >= 10 ? "warn" : "")}
+      ${stat("requested now", u.requestedNow)}
+      ${stat("oldest wait", dd(u.oldestWait))}
+      ${stat("median wait", dd(u.medianWait))}
+      ${stat("auto", u.auto)}${stat("manual", u.manual)}
+      ${stat("failing / conflicted", u.unhealthy, u.unhealthy ? "bad" : "")}
     </summary><div class="inner">
       <p><a href="https://github.com/${esc(DATA.repo)}/pulls?q=${encodeURIComponent("is:open is:pr review-requested:" + u.login)}">Open ${esc(u.login)}'s review requests on GitHub</a>
-        &middot; ${u.total} PRs on the board${u.claimed ? `, ${u.claimed} claimed` : ""}</p>
+        (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${u.total} PRs on the board${u.claimed ? `, ${u.claimed} claimed` : ""}</p>
       <div class="wrap"><table><thead><tr><th class="num">PR</th><th>Title</th><th>Author</th><th class="num">Age (d)</th><th class="num">Waiting (d)</th>
         <th>How</th><th>Checks</th><th>Priority</th><th>Their review</th><th>Reviewed</th></tr></thead><tbody>${rows}</tbody></table></div>
     </div></details>`;
 }
-const POOL_TITLE = {"first-pass": "First-pass pool", maintainer: "Maintainer pool", other: "Others assigned"};
+const POOL_TITLE = {"first-pass": "First-pass pool", maintainer: "Maintainer pool", other: "Not in a pool"};
 $("people").innerHTML = ["first-pass", "maintainer", "other"].map(pool => {
   const us = DATA.people.filter(u => u.pool === pool);
   return us.length ? `<div class="poolhdr">${POOL_TITLE[pool]}</div>` + us.map(personHtml).join("") : "";
@@ -199,41 +249,50 @@ for (const p of DATA.prs) {
   p.checksRank = {fail: 0, pending: 1, none: 2, pass: 3}[p.checks] - (p.conflict ? 0.5 : 0);
   p.priorityRank = p.priority || 5;
   p.stageRank = STAGE_ORDER.indexOf(p.stage);
+  p.idleSort = p.idleDays ?? -1;
 }
-$("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(DATA.prs.find(p => p.stage === k)?.stageLabel || k)}</option>`).join("");
+$("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(L[k])}</option>`).join("");
+const heads = [...document.querySelectorAll("#prs th[data-k]")];
 let sortKey = "ageDays", sortDir = -1;
 function render() {
-  const q = $("q").value.trim().toLowerCase().replace(/^#/, "");
+  const raw = $("q").value.trim().toLowerCase();
+  const numOnly = raw.startsWith("#");
+  const q = numOnly ? raw.slice(1) : raw;
   const fPri = $("fPri").value, fStage = $("fStage").value, fChecks = $("fChecks").value, drafts = $("fDraft").checked;
   const rows = DATA.prs.filter(p =>
     (drafts || !p.draft) &&
     (!fPri || (fPri === "unset" ? !p.priority : "P" + p.priority === fPri)) &&
     (!fStage || p.stage === fStage) &&
     (!fChecks || (fChecks === "conflict" ? p.conflict : p.checks === fChecks)) &&
-    (!q || String(p.number).startsWith(q) || p.title.toLowerCase().includes(q) ||
-           p.author.toLowerCase().includes(q) || p.reviewersText.includes(q)));
+    (!q || String(p.number).startsWith(q) || (!numOnly && (p.title.toLowerCase().includes(q) ||
+           p.author.toLowerCase().includes(q) || p.reviewersText.includes(q)))));
   rows.sort((a, b) => {
     const x = a[sortKey], y = b[sortKey];
     return (typeof x === "string" ? x.localeCompare(y, undefined, {sensitivity: "base"}) : x - y) * sortDir || a.number - b.number;
   });
-  document.querySelector("#prs tbody").innerHTML = rows.map(p => `<tr>
-    <td class="num">${prLink(p)}</td><td class="pr-title">${esc(p.title)}</td><td>${ghUser(p.author)}</td>
+  document.querySelector("#prs tbody").innerHTML = rows.length ? rows.map(p => `<tr>
+    <td class="num">${prLink(p)}</td><td class="pr-title">${esc(p.title)}${truncCell(p)}</td><td>${person(p.author, p.authorKind)}</td>
     <td class="num">${d1(p.ageDays)}</td><td class="num">${d1(p.idleDays)}</td><td>${reviewerCell(p)}</td>
-    <td>${checksCell(p)}</td><td>${priCell(p)}</td><td>${stageCell(p)}</td></tr>`).join("");
+    <td>${checksCell(p)}</td><td>${priCell(p)}</td><td>${stageCell(p)}</td></tr>`).join("")
+    : `<tr><td colspan="9" class="mute">No PRs match these filters.</td></tr>`;
   $("count").textContent = `${rows.length} of ${DATA.prs.length} PRs`;
-  document.querySelectorAll("#prs th.sort").forEach(th =>
-    th.className = "sort" + (th.classList.contains("num") ? " num" : "") + (th.dataset.k === sortKey ? (sortDir > 0 ? " asc" : " desc") : ""));
+  for (const th of heads) {
+    if (th.dataset.k === sortKey) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
+  }
 }
-document.querySelectorAll("#prs th.sort").forEach(th => {
-  th.addEventListener("click", () => {
-    if (sortKey === th.dataset.k) sortDir = -sortDir; else { sortKey = th.dataset.k; sortDir = th.classList.contains("num") ? -1 : 1; }
+for (const th of heads) {
+  th.querySelector("button").addEventListener("click", () => {
+    if (sortKey === th.dataset.k) sortDir = -sortDir;
+    else { sortKey = th.dataset.k; sortDir = th.classList.contains("num") ? -1 : 1; }
     render();
   });
-});
+}
 ["q", "fPri", "fStage", "fChecks", "fDraft"].forEach(id => $(id).addEventListener("input", render));
 render();
-$("foot").innerHTML = `Reviewer colours: <span class="pill ok">approved</span><span class="pill bad">changes requested</span><span class="pill info">commented</span><span class="pill mute">pending</span>.
-  Age = days since the PR was opened; idle = days since its last update. Raw data: <a href="data.json">data.json</a>.`;
+$("foot").innerHTML = `Age = days since the PR was opened. Idle = days since the latest non-bot review, non-bot comment or head commit.
+  ${S.truncated ? `${S.truncated} PRs have more data than one query reads and are marked "partial data". ` : ""}
+  Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="data.json">data.json</a>.`;
 </script>
 </body>
 </html>

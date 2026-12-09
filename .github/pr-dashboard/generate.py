@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build the PR review-queue dashboard (one static HTML page).
+"""Build the PR review-queue dashboard (one static HTML page plus data.json).
 
 Reads open PRs, the reviewer pools and the Reviewer Triage Board state
-(issue #1346) from the upstream repo and writes <out>/index.html.
-Definitions follow .github/scripts/reviewer-dashboard.js so the numbers line
-up with the issue board; see README.md for each one.
+(issue #1346) from the upstream repo and writes <out>/index.html and
+<out>/data.json. Definitions follow .github/scripts/reviewer-dashboard.js so
+the per-person counts line up with the issue board; see README.md.
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
 (default valkey-io/valkey-search), BOARD_ISSUE (default 1346).
@@ -13,16 +13,25 @@ Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import statistics
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
 API = "https://api.github.com"
 HERE = os.path.dirname(os.path.abspath(__file__))
+PLACEHOLDER = "/*__DATA__*/null"
+
+# Nested connection sizes. A PR past one of these is flagged as truncated.
+# Reviews use last:100 (newest kept), not latestReviews: latestReviews drops a
+# person's review once they are re-requested, which the board still counts.
+REQ_MAX, REVIEWS_MAX, COMMENTS_MAX, RECENT_MAX, EVENTS_MAX = 30, 100, 100, 50, 100
 
 PR_QUERY = """
 query($owner:String!, $repo:String!, $cursor:String) {
@@ -31,20 +40,22 @@ query($owner:String!, $repo:String!, $cursor:String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title url isDraft createdAt updatedAt mergeable
-        author { login }
-        reviewRequests(first:30) { nodes { requestedReviewer { __typename ... on User { login } } } }
-        reviews(first:100) { nodes { author { login } state submittedAt } }
-        comments(first:100) { nodes { author { login } body createdAt } }
-        commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
-        timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT], last:100) {
-          nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } }
-        }
+        author { __typename login }
+        reviewRequests(first:30) { totalCount nodes { requestedReviewer {
+          __typename ... on User { login } ... on Bot { login } } } }
+        reviews(last:100) { totalCount nodes { author { __typename login } state submittedAt } }
+        comments(first:100) { totalCount nodes { author { __typename login } body createdAt } }
+        recentComments: comments(last:50) { nodes { author { __typename login } createdAt } }
+        commits(last:1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+        timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT], last:100) { totalCount nodes {
+          ... on ReviewRequestedEvent { createdAt requestedReviewer {
+            __typename ... on User { login } ... on Bot { login } } } } }
       }
     }
   }
 }"""
 
-# Same patterns and bot list as the issue board generator.
+# Same patterns and bot stems as the issue board generator.
 FP_RE = re.compile(r"\*\*First Pass Reviewer:\s*@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\*\*")
 MT_RE = re.compile(r"\*\*Maintainer Reviewer:\s*@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\*\*")
 BOT_STEMS = ("coderabbit", "greptile", "sonarcloud", "codecov", "dependabot", "github-actions")
@@ -56,23 +67,49 @@ STAGES = {
     "maintainer": "Ready for maintainer",
     "approved": "Approved",
 }
+STALE_DAYS = 7  # the board's "stale" badge: floor(days since updatedAt) >= 7
+IDLE_BUCKETS = (7, 14, 30)
 
 
-def is_bot(login):
-    if not login:
+class BoardStateError(RuntimeError):
+    """The board issue has no usable BOARD_STATE; publishing would erase it."""
+
+
+def is_bot(actor):
+    """actor: a GraphQL {__typename, login} dict, or a bare login."""
+    if not actor:
         return True
-    low = login.lower()
+    if isinstance(actor, dict):
+        if actor.get("__typename") == "Bot":
+            return True
+        actor = actor.get("login")
+        if not actor:
+            return True
+    low = actor.lower()
+    # GraphQL drops the "[bot]" suffix; the stems catch apps that post as users.
     return low.endswith("[bot]") or any(s in low for s in BOT_STEMS)
 
 
-def request(url, token, body=None):
+def request(url, token, body=None, attempts=3):
     req = urllib.request.Request(url, data=body, headers={
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "User-Agent": "valkey-search-pr-dashboard",
     })
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.load(resp)
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:2000]
+            print(f"HTTP {e.code} from {url} (attempt {attempt}): {detail}", file=sys.stderr)
+            if e.code < 500 or attempt == attempts:
+                raise
+        except urllib.error.URLError as e:
+            print(f"{e.reason} from {url} (attempt {attempt})", file=sys.stderr)
+            if attempt == attempts:
+                raise
+        time.sleep(2 ** attempt)
 
 
 def graphql(token, query, variables):
@@ -98,24 +135,55 @@ def fetch_pools(token, owner, repo):
     return [x for x in pools.get("firstPass", []) if x], [x for x in pools.get("maintainers", []) if x]
 
 
-def fetch_board(token, owner, repo, issue):
-    """Return (state, last_run) from the issue board's hidden BOARD_STATE block."""
-    body = request(f"{API}/repos/{owner}/{repo}/issues/{issue}", token).get("body") or ""
-    empty = {"priority": {}, "stage": {}, "reviewed": {}, "claims": {}}
+def parse_board(body):
+    """Return (state, last_run, warnings) from the board issue body.
+
+    Fails closed: a missing or unreadable state block raises BoardStateError so
+    the run fails and the last good page stays deployed.
+    """
     m = re.search(r"Last run: \*\*([^*]+)\*\*", body)
     last_run = m.group(1) if m else None
     i, j = body.rfind("<!--BOARD_STATE"), body.rfind("BOARD_STATE-->")
     if i == -1 or j < i:
-        return empty, last_run
+        raise BoardStateError("board issue has no BOARD_STATE block")
     payload = body[i + len("<!--BOARD_STATE"):j].strip()
     try:
         state = json.loads(payload)
     except ValueError:
         try:
             state = json.loads(urllib.parse.unquote(payload))
-        except ValueError:
-            return empty, last_run
-    return {k: state.get(k) or {} for k in empty}, last_run
+        except ValueError as e:
+            raise BoardStateError(f"BOARD_STATE is not valid JSON: {e}") from e
+    if not isinstance(state, dict):
+        raise BoardStateError("BOARD_STATE is not a JSON object")
+    out, warnings = {}, []
+    for key in ("priority", "stage", "reviewed", "claims"):
+        val = state.get(key)
+        val = {} if val is None else val
+        if not isinstance(val, dict):
+            raise BoardStateError(f"BOARD_STATE.{key} is not an object")
+        out[key] = val
+    # Unknown values are treated as unset, as the board treats an unknown stage.
+    for n, p in list(out["priority"].items()):
+        if p is not None and p not in (1, 2, 3, 4):
+            warnings.append(f"#{n}: priority {p!r} ignored")
+            out["priority"][n] = None
+    for n, s in list(out["stage"].items()):
+        if s not in STAGES:
+            warnings.append(f"#{n}: stage {s!r} ignored")
+            del out["stage"][n]
+    for n, v in list(out["reviewed"].items()):
+        if not isinstance(v, dict):
+            raise BoardStateError(f"BOARD_STATE.reviewed[{n}] is not an object")
+    for n, v in list(out["claims"].items()):
+        if not isinstance(v, list):
+            raise BoardStateError(f"BOARD_STATE.claims[{n}] is not a list")
+    return out, last_run, warnings
+
+
+def fetch_board(token, owner, repo, issue):
+    body = request(f"{API}/repos/{owner}/{repo}/issues/{issue}", token).get("body") or ""
+    return parse_board(body)
 
 
 def parse_ts(s):
@@ -126,60 +194,95 @@ def days(now, ts):
     return (now - parse_ts(ts)).total_seconds() / 86400
 
 
-def shape(node, fp_pool, mt_pool, state, now):
-    author = (node.get("author") or {}).get("login") or "(ghost)"
-    num = node["number"]
+def rnd(x):
+    return None if x is None else round(x, 1)
 
-    auto_fp = auto_mt = None
-    auto_at = None
+
+def shape(node, fp_pool, mt_pool, state, now):
+    num = node["number"]
+    author_actor = node.get("author") or {}
+    author = author_actor.get("login") or "(ghost)"
+    author_kind = "ghost" if not author_actor else ("bot" if is_bot(author_actor) else "user")
+
+    # Track each auto-assign comment's time separately: the first-pass and
+    # maintainer picks can come from different comments.
+    auto_fp = auto_mt = auto_fp_at = auto_mt_at = None
     for c in node["comments"]["nodes"]:
         body = c.get("body") or ""
         fp, mt = FP_RE.search(body), MT_RE.search(body)
         if fp:
-            auto_fp, auto_at = fp.group(1), c["createdAt"]
+            auto_fp, auto_fp_at = fp.group(1), c["createdAt"]
         if mt:
-            auto_mt, auto_at = mt.group(1), c["createdAt"]
+            auto_mt, auto_mt_at = mt.group(1), c["createdAt"]
 
-    requested = [r["requestedReviewer"].get("login") for r in node["reviewRequests"]["nodes"]
-                 if r.get("requestedReviewer")]
-    requested = [x for x in requested if x and not is_bot(x)]
+    requested = []
+    for r in node["reviewRequests"]["nodes"]:
+        rr = r.get("requestedReviewer")
+        if rr and rr.get("login") and not is_bot(rr):
+            requested.append(rr["login"])
 
     latest = {}
-    reviewed_by_human = False
+    human_times = []
     for r in node["reviews"]["nodes"]:
-        login = (r.get("author") or {}).get("login")
-        if not login or is_bot(login):
+        actor = r.get("author")
+        if not actor or is_bot(actor):
             continue
-        if login != author:
-            reviewed_by_human = True
+        login = actor["login"]
+        if r.get("submittedAt"):
+            human_times.append(r["submittedAt"])
         if login not in latest or (r.get("submittedAt") or "") >= (latest[login].get("submittedAt") or ""):
             latest[login] = r
+    reviewed_by_human = any(login != author for login in latest)
+
+    for c in node["comments"]["nodes"] + node["recentComments"]["nodes"]:
+        if c.get("author") and not is_bot(c["author"]):
+            human_times.append(c["createdAt"])
+    commit = (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
+    if commit.get("committedDate"):
+        human_times.append(commit["committedDate"])
+    last_human = max(human_times, key=parse_ts) if human_times else None
 
     last_request = {}
     for ev in node["timelineItems"]["nodes"]:
         login = ((ev or {}).get("requestedReviewer") or {}).get("login")
-        if login:
-            last_request[login] = max(last_request.get(login, ""), ev["createdAt"])
+        if login and (login not in last_request or parse_ts(ev["createdAt"]) > parse_ts(last_request[login])):
+            last_request[login] = ev["createdAt"]
 
-    universe = sorted({x for x in requested + list(latest) if x and x != author})
-    manual_reviewed = (state["reviewed"].get(str(num)) or {})
+    truncated = []
+    if node["reviewRequests"]["totalCount"] > REQ_MAX:
+        truncated.append("review requests")
+    if node["reviews"]["totalCount"] > REVIEWS_MAX:
+        truncated.append("reviews")
+    if node["comments"]["totalCount"] > COMMENTS_MAX:
+        truncated.append("comments")
+    if node["timelineItems"]["totalCount"] > EVENTS_MAX:
+        truncated.append("request events")
+
+    manual_reviewed = sorted(k for k, v in (state["reviewed"].get(str(num)) or {}).items() if v)
     reviewers = []
-    for login in universe:
+    for login in sorted({x for x in requested + list(latest) if x and x != author}):
         via = "auto" if login in (auto_fp, auto_mt) else "manual"
-        status = STATE_MAP.get((latest.get(login) or {}).get("state"), "Pending")
+        review = latest.get(login) or {}
+        status = STATE_MAP.get(review.get("state"), "Pending")
         if login == auto_fp or (via == "manual" and login in fp_pool):
             pool = "first-pass"
         elif login == auto_mt or (via == "manual" and login in mt_pool):
             pool = "maintainer"
         else:
             pool = "other"
-        # Waiting since this person's latest review request; auto-assignments
-        # without a request event fall back to the bot comment, then PR creation.
-        since = last_request.get(login) or (auto_at if via == "auto" else None) or node["createdAt"]
+        requested_now = login in requested
+        wait = None
+        if requested_now:
+            # The last request event; an auto pick with no event (older than the
+            # newest 100 events) falls back to its own auto-assign comment.
+            since = last_request.get(login) or (auto_fp_at if login == auto_fp else None) \
+                or (auto_mt_at if login == auto_mt else None)
+            wait = rnd(days(now, since)) if since else None
         reviewers.append({
             "login": login, "via": via, "pool": pool, "status": status,
-            "reviewed": status == "Approved" or bool(manual_reviewed.get(login)),
-            "waitDays": round(days(now, since), 1),
+            "reviewed": status == "Approved" or login in manual_reviewed,
+            "requestedNow": requested_now, "waitDays": wait,
+            "lastReviewDays": rnd(days(now, review["submittedAt"])) if review.get("submittedAt") else None,
         })
 
     if node["isDraft"]:
@@ -196,26 +299,33 @@ def shape(node, fp_pool, mt_pool, state, now):
     if override in STAGES:
         stage = override
 
-    commit = (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
     rollup = (commit.get("statusCheckRollup") or {}).get("state")
     checks = {"SUCCESS": "pass", "FAILURE": "fail", "ERROR": "fail",
               "PENDING": "pending", "EXPECTED": "pending"}.get(rollup, "none")
+    updated = days(now, node["updatedAt"])
 
     return {
-        "number": num, "title": node["title"], "url": node["url"], "author": author,
+        "number": num, "title": node["title"], "url": node["url"],
+        "author": author, "authorKind": author_kind,
         "draft": node["isDraft"], "createdAt": node["createdAt"], "updatedAt": node["updatedAt"],
-        "ageDays": round(days(now, node["createdAt"]), 1),
-        "idleDays": round(days(now, node["updatedAt"]), 1),
-        "checks": checks, "conflict": node.get("mergeable") == "CONFLICTING",
+        "lastHumanActivityAt": last_human,
+        "ageDays": rnd(days(now, node["createdAt"])),
+        "updatedDays": rnd(updated),
+        "boardStale": math.floor(updated) >= STALE_DAYS,
+        "idleDays": rnd(days(now, last_human)) if last_human else None,
+        "checks": checks, "mergeable": node.get("mergeable") or "UNKNOWN",
+        "conflict": node.get("mergeable") == "CONFLICTING",
         "priority": state["priority"].get(str(num)),
-        "stage": stage, "stageLabel": STAGES[stage], "stageOverride": override in STAGES,
+        "stage": stage, "stageOverride": override in STAGES,
         "humanReviewed": reviewed_by_human, "reviewers": reviewers,
-        "claims": [c for c in (state["claims"].get(str(num)) or [])],
+        "manualReviewed": manual_reviewed,
+        "claims": list(state["claims"].get(str(num)) or []),
+        "truncated": truncated,
     }
 
 
 def median(xs):
-    return round(statistics.median(xs), 1) if xs else None
+    return rnd(statistics.median(xs)) if xs else None
 
 
 def summarize(prs):
@@ -224,7 +334,7 @@ def summarize(prs):
     pri = {"P1": 0, "P2": 0, "P3": 0, "P4": 0, "unset": 0}
     for p in prs:
         pri[f"P{p['priority']}" if p["priority"] else "unset"] += 1
-    stages = {k: sum(1 for p in prs if p["stage"] == k) for k in STAGES}
+    idle = [p["idleDays"] for p in prs if p["idleDays"] is not None]
     return {
         "open": len(prs),
         "medianAge": median(ages),
@@ -232,10 +342,14 @@ def summarize(prs):
         "noHumanReview": sum(1 for p in prs if not p["draft"] and not p["humanReviewed"]),
         "failing": sum(1 for p in prs if p["checks"] == "fail"),
         "conflicts": sum(1 for p in prs if p["conflict"]),
+        "mergePending": sum(1 for p in prs if p["mergeable"] == "UNKNOWN"),
         "drafts": sum(1 for p in prs if p["draft"]),
         "priority": pri,
-        "stages": stages,
-        "idle": {f">{d}d": sum(1 for p in prs if p["idleDays"] > d) for d in (7, 14, 30)},
+        "stages": {k: sum(1 for p in prs if p["stage"] == k) for k in STAGES},
+        "idleHuman": {f">{d}d": sum(1 for x in idle if x > d) for d in IDLE_BUCKETS},
+        "medianIdleHuman": median(idle),
+        "boardStale": sum(1 for p in prs if p["boardStale"]),
+        "truncated": sum(1 for p in prs if p["truncated"]),
     }
 
 
@@ -246,9 +360,11 @@ def people(prs, fp_pool, mt_pool):
         for r in p["reviewers"]:
             q.setdefault(r["login"], {})[p["number"]] = dict(r, claim=False)
         for login in p["claims"]:
+            # A claim carries no timestamp, so a claim-only row has no wait.
             row = q.setdefault(login, {}).setdefault(p["number"], {
                 "login": login, "via": "claim", "pool": "other", "status": "Pending",
-                "reviewed": False, "waitDays": p["ageDays"]})
+                "reviewed": login in p["manualReviewed"], "requestedNow": False,
+                "waitDays": None, "lastReviewDays": None})
             row["claim"] = True
     by_num = {p["number"]: p for p in prs}
     order = fp_pool + mt_pool + sorted(x for x in q if x not in fp_pool and x not in mt_pool)
@@ -257,24 +373,58 @@ def people(prs, fp_pool, mt_pool):
         if login not in q:
             continue
         rows = q[login]
-        waiting = [r["waitDays"] for r in rows.values() if not r["reviewed"]]
-        nums = list(rows)
+        awaiting = [n for n, r in rows.items() if not r["reviewed"]]
+        requested = [n for n in awaiting if rows[n]["requestedNow"]]
+        waits = [rows[n]["waitDays"] for n in requested if rows[n]["waitDays"] is not None]
+
+        def order_key(item):
+            n, r = item
+            # Awaiting first, longest wait first, then not-re-requested, then reviewed.
+            return (r["reviewed"], not r["requestedNow"], -(r["waitDays"] or 0), n)
+
         out.append({
             "login": login,
             "pool": "first-pass" if login in fp_pool else "maintainer" if login in mt_pool else "other",
             "total": len(rows),
-            "awaiting": len(waiting),
-            "oldestWait": max(waiting) if waiting else None,
-            "medianWait": median(waiting),
+            "awaiting": len(awaiting),
+            "requestedNow": len(requested),
+            "unknownWait": len(requested) - len(waits),
+            "oldestWait": max(waits) if waits else None,
+            "medianWait": median(waits),
             "auto": sum(1 for r in rows.values() if r["via"] == "auto"),
             "manual": sum(1 for r in rows.values() if r["via"] == "manual"),
             "claimed": sum(1 for r in rows.values() if r["claim"]),
-            "unhealthy": sum(1 for n in nums if by_num[n]["checks"] == "fail" or by_num[n]["conflict"]),
+            "unhealthy": sum(1 for n in awaiting if by_num[n]["checks"] == "fail" or by_num[n]["conflict"]),
             "prs": [{"number": n, "via": r["via"], "claim": r["claim"], "status": r["status"],
-                     "reviewed": r["reviewed"], "waitDays": r["waitDays"]}
-                    for n, r in sorted(rows.items())],
+                     "reviewed": r["reviewed"], "requestedNow": r["requestedNow"],
+                     "waitDays": r["waitDays"], "lastReviewDays": r["lastReviewDays"]}
+                    for n, r in sorted(rows.items(), key=order_key)],
         })
     return out
+
+
+def render(template, data):
+    if template.count(PLACEHOLDER) != 1:
+        raise RuntimeError(f"template must contain exactly one {PLACEHOLDER}")
+    # Escaping every "<" keeps a title like "<!--<script>" or "</script>" from
+    # changing how the HTML parser reads the <script> block.
+    blob = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
+    return template.replace(PLACEHOLDER, blob)
+
+
+def build(token, owner, repo, issue, now):
+    fp_pool, mt_pool = fetch_pools(token, owner, repo)
+    state, board_run, warnings = fetch_board(token, owner, repo, issue)
+    for w in warnings:
+        print(f"board state: {w}", file=sys.stderr)
+    prs = [shape(n, set(fp_pool), set(mt_pool), state, now) for n in fetch_prs(token, owner, repo)]
+    return {
+        "repo": f"{owner}/{repo}", "boardIssue": issue, "boardLastRun": board_run,
+        "generatedAt": now.strftime("%Y-%m-%d %H:%M UTC"),
+        "generatedAtIso": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "stageLabels": STAGES,
+        "summary": summarize(prs), "people": people(prs, fp_pool, mt_pool), "prs": prs,
+    }
 
 
 def main():
@@ -287,23 +437,12 @@ def main():
     owner, repo = os.environ.get("TARGET_REPO", "valkey-io/valkey-search").split("/")
     issue = int(os.environ.get("BOARD_ISSUE", "1346"))
 
-    now = datetime.now(timezone.utc)
-    fp_pool, mt_pool = fetch_pools(token, owner, repo)
-    state, board_run = fetch_board(token, owner, repo, issue)
-    prs = [shape(n, set(fp_pool), set(mt_pool), state, now) for n in fetch_prs(token, owner, repo)]
-
-    data = {
-        "repo": f"{owner}/{repo}", "boardIssue": issue, "boardLastRun": board_run,
-        "generatedAt": now.strftime("%Y-%m-%d %H:%M UTC"),
-        "summary": summarize(prs), "people": people(prs, fp_pool, mt_pool), "prs": prs,
-    }
+    data = build(token, owner, repo, issue, datetime.now(timezone.utc))
     with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
-        template = f.read()
-    # "</" is escaped so a PR title can never close the <script> block.
-    blob = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
+        page = render(f.read(), data)
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "index.html"), "w", encoding="utf-8") as f:
-        f.write(template.replace("/*__DATA__*/null", blob, 1))
+        f.write(page)
     with open(os.path.join(args.out, "data.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     s = data["summary"]

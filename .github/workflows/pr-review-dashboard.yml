@@ -3,16 +3,17 @@
 # Builds a static page of the valkey-io/valkey-search review queue (PR age,
 # author, reviewers, per-person queues) and deploys it to GitHub Pages.
 # Data is always read from TARGET_REPO, never from the repo this runs in.
-# See .github/pr-dashboard/README.md.
+# Needs Pages set to "GitHub Actions"; see .github/pr-dashboard/README.md.
 
 name: PR Review Dashboard
 
 on:
   schedule:
-    - cron: '*/20 * * * *'
+    # Off the hour, when scheduled runs are delayed or dropped most.
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
-  # Scheduled and manual runs only fire from the default branch; this push
-  # trigger lets the branch deploy the page before it reaches main.
+  # REMOVE BEFORE UPSTREAM PR: lets the fork trial deploy from this branch,
+  # because schedule and workflow_dispatch only run from the default branch.
   push:
     branches: [crew/pr-review-dashboard-v2]
     paths: ['.github/pr-dashboard/**', '.github/workflows/pr-review-dashboard.yml']
@@ -21,18 +22,24 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 jobs:
   build:
+    # Runs upstream and in the trial fork only, so other forks with Actions
+    # enabled do not try to deploy Pages every 20 minutes.
+    if: github.repository == 'valkey-io/valkey-search' || github.repository == 'BCathcart/valkey-search'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: .github/pr-dashboard
+
+      - name: Test generator
+        run: python3 -m unittest discover -s .github/pr-dashboard/tests
 
       - name: Generate page
         env:
@@ -41,16 +48,20 @@ jobs:
           BOARD_ISSUE: '1346'
         run: python3 .github/pr-dashboard/generate.py --out _site
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: _site
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
