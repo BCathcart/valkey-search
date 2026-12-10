@@ -36,9 +36,11 @@ class PoolsTest(unittest.TestCase):
         raw = obj if isinstance(obj, str) else json.dumps(obj)
         return {"content": __import__("base64").b64encode(raw.encode()).decode()}
 
-    @staticmethod
-    def http(code):
-        return urllib.error.HTTPError("u", code, "err", {}, io.BytesIO(b""))
+    def http(self, code):
+        # An HTTPError holds its body open; close it after the test, or Python 3.14 warns "Implicitly cleaning up".
+        e = urllib.error.HTTPError("u", code, "err", {}, io.BytesIO(b""))
+        self.addCleanup(e.close)
+        return e
 
     def test_reads_pools(self):
         out, err = self.fetch(self.content({"firstPass": ["a"], "maintainers": ["b", "c"]}))
