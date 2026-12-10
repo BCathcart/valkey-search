@@ -42,11 +42,14 @@ class VocabularyTest(unittest.TestCase):
         with mock.patch.dict(bp.BOARDS, tb.TEST_BOARDS, clear=True):
             data = bp.build(tb.raw_fixture(eligibility=tb.EL), tb.NOW, fetch=tb.fake_fetch)
         got = tb.page_run(data, "console.log(JSON.stringify({order: STATE_ORDER, state: Object.keys(STATE),"
-                                " name: Object.keys(STATE_NAME)}));")
-        # The page's tables list every state but backported, which has no row there.
+                                " pill: Object.keys(STATE).filter(k => STATE[k].cls && STATE[k].pill && STATE[k].tip),"
+                                " name: Object.keys(STATE).filter(k => STATE[k].name), labels: [BOARD_MARKED, BOARD_DONE]}));")
+        self.assertEqual(got["state"], list(bp.STATES), "STATE: one entry per backports.STATES, in its order")
+        self.assertEqual(got["name"], list(bp.STATES), "STATE: every state has a filter name")
+        # The tables list every state but backported, which has no row there; each of those has a pill and a tip.
         self.assertEqual(got["order"] + ["backported"], list(bp.STATES))
-        self.assertEqual(sorted(got["state"]), sorted(got["order"]), "STATE: one entry per state in a table")
-        self.assertEqual(sorted(got["name"]), sorted(bp.STATES), "STATE_NAME: one filter name per state")
+        self.assertEqual(got["pill"], got["order"])
+        self.assertEqual(got["labels"], [bp.MARKED_LABEL, bp.DONE_LABEL])
 
 
 if __name__ == "__main__":

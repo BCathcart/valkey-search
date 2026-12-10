@@ -107,58 +107,58 @@ const sweepLink = n => `<a href="${REPO}/pull/${n}">#${n}</a>`;
 const httpsUrl = u => typeof u === "string" && u.startsWith("https://") ? u : null;
 const PER = DATA.perRelease;
 const anyBoard = DATA.releases.some(r => PER[r].boardRead);
-const STATE_ORDER = ["suggested", "waiting", "not-merged", "other-status", "open-sweep", "merged", "attention", "skipped", "reverted", "closed"];
+// The two board status values the bot acts on, as backports.MARKED_LABEL and DONE_LABEL spell them (a test ties them).
+const BOARD_MARKED = "To be backported", BOARD_DONE = "Done";
+const closedListings = r => r.listedIn.filter(x => x.state === "closed").map(x => "#" + x.number);
+// Every state of a pair (data.json rows[].state), in display order, as backports.STATES lists them:
+// cls and pill: the pill's class and text; name: the state filter's option; tip: the state's part of the pill's tooltip.
+// backported has no pill: its pairs are not in the tables (the All releases table shows them as grey text).
 const STATE = {
-  suggested: ["warn", () => "suggested"],
-  waiting: ["warn", () => "waiting"],
-  "not-merged": ["mute", () => "source not merged"],
-  "other-status": ["mute", () => "not marked"],
-  "open-sweep": ["info", r => `in open sweep #${r.sweep}`],
-  merged: ["info", () => "sweep merged"],
-  attention: ["bad", () => "needs attention"],
-  skipped: ["mute", () => "skipped"],
-  reverted: ["bad", () => "reverted"],
-  closed: ["mute", () => "sweep closed"],
+  suggested: {cls: "warn", pill: () => "suggested", name: "suggested",
+    tip: r => `The bot's eligibility comment suggests ${r.release}; no sweep lists it` + (r.boardRead ? " and the PR is not on the board" : "")},
+  waiting: {cls: "warn", pill: () => "waiting", name: "waiting",
+    tip: r => `Board status "${BOARD_MARKED}"; not in an open or merged sweep`
+      + (closedListings(r).length ? ` (listed in closed sweep ${closedListings(r).join(", ")})` : "")},
+  "not-merged": {cls: "mute", pill: () => "source not merged", name: "source not merged",
+    tip: r => `Board status "${BOARD_MARKED}", but GitHub reports the source PR as ${(r.sourceState || "?").toLowerCase()}; the bot cherry-picks merged PRs only`},
+  "other-status": {cls: "mute", pill: () => "not marked", name: "not marked",
+    tip: r => `Board status "${r.boardStatus}": not "${BOARD_MARKED}" and not ${BOARD_DONE}`},
+  "open-sweep": {cls: "info", pill: r => `in open sweep #${r.sweep}`, name: "in open sweep",
+    tip: r => `Under Applied in open sweep #${r.sweep}` + (r.detail ? `: ${r.detail}` : "")},
+  merged: {cls: "info", pill: () => "sweep merged", name: "sweep merged",
+    tip: r => `Under Applied in merged sweep #${r.sweep}` + (!r.boardRead ? ""
+      : r.boardStatus ? `; the board status is not ${BOARD_DONE} yet` : `; it is not on this board, so the bot's ${BOARD_DONE} step will not mark it`)},
+  attention: {cls: "bad", pill: () => "needs attention", name: "needs attention",
+    tip: r => `Under Needs attention in sweep #${r.sweep}: ${r.outcome || "?"}` + (r.detail ? `, ${r.detail}` : "")},
+  skipped: {cls: "mute", pill: () => "skipped", name: "skipped",
+    tip: r => `Under Skipped in sweep #${r.sweep}` + (r.detail ? `: ${r.detail}` : "")},
+  reverted: {cls: "bad", pill: () => "reverted", name: "reverted", tip: r => `Went in with sweep #${r.sweep}, reverted by #${r.revert}`},
+  closed: {cls: "mute", pill: () => "sweep closed", name: "sweep closed",
+    tip: r => `Under Applied in sweep #${r.sweep}, which was closed without merging`},
+  backported: {name: "backported"},
 };
-const STATE_NAME = {suggested: "suggested", waiting: "waiting", "not-merged": "source not merged", "other-status": "not marked",
-  "open-sweep": "in open sweep", merged: "sweep merged", attention: "needs attention", skipped: "skipped", reverted: "reverted",
-  closed: "sweep closed", backported: "backported"};
+// The states a row of the tables can have, in display order (also their sort order).
+const STATE_ORDER = Object.keys(STATE).filter(s => s !== "backported");
 // Release numbers newest first (1.3, 1.2, 1.1, 1.0); relKey sorts "1.10" after "1.9".
 const relKey = rel => rel.split(".").map(x => x.padStart(4, "0")).join(".");
 const RELS = [...DATA.releases].sort((a, b) => relKey(b).localeCompare(relKey(a)));
 const UNREAD = "the board was not read, so the page cannot say what its board status is";
 const boardText = r => !PER[r.release].project ? "no board is configured for this release"
   : !r.boardRead ? UNREAD : r.boardStatus ? `board status: "${r.boardStatus}"` : "not on the board";
-const closedListings = r => r.listedIn.filter(x => x.state === "closed").map(x => "#" + x.number);
+// A pill's tooltip: the state's own part, whether the bot suggested the release, and the pair's board status.
 function stateTip(r) {
-  const t = [];
-  if (r.state === "suggested") t.push(`The bot's eligibility comment suggests ${r.release}; no sweep lists it`
-    + (r.boardRead ? " and the PR is not on the board" : ""));
-  if (r.state === "waiting") t.push('Board status "To be backported"; not in an open or merged sweep'
-    + (closedListings(r).length ? ` (listed in closed sweep ${closedListings(r).join(", ")})` : ""));
-  if (r.state === "not-merged") t.push(`Board status "To be backported", but GitHub reports the source PR as ${(r.sourceState || "?").toLowerCase()}; the bot cherry-picks merged PRs only`);
-  if (r.state === "other-status") t.push(`Board status "${r.boardStatus}": not "To be backported" and not Done`);
-  if (r.state === "open-sweep") t.push(`Under Applied in open sweep #${r.sweep}` + (r.detail ? `: ${r.detail}` : ""));
-  if (r.state === "merged") t.push(`Under Applied in merged sweep #${r.sweep}` + (!r.boardRead ? ""
-    : r.boardStatus ? "; the board status is not Done yet" : "; it is not on this board, so the bot's Done step will not mark it"));
-  if (r.state === "attention") t.push(`Under Needs attention in sweep #${r.sweep}: ${r.outcome || "?"}` + (r.detail ? `, ${r.detail}` : ""));
-  if (r.state === "skipped") t.push(`Under Skipped in sweep #${r.sweep}` + (r.detail ? `: ${r.detail}` : ""));
-  if (r.state === "reverted") t.push(`Went in with sweep #${r.sweep}, reverted by #${r.revert}`);
-  if (r.state === "closed") t.push(`Under Applied in sweep #${r.sweep}, which was closed without merging`);
+  const t = STATE[r.state].tip ? [STATE[r.state].tip(r)] : [];
   if (r.suggested && r.state !== "suggested") t.push("the bot suggested this release");
   t.push(boardText(r));
   return t.join(" \u00b7 ");
 }
-const stateCell = r => { const [cls, f] = STATE[r.state];
-  return `<span class="pill ${cls}" title="${esc(stateTip(r))}">${esc(f(r))}</span>`; };
+const stateCell = r => { const st = STATE[r.state];
+  return `<span class="pill ${st.cls}" title="${esc(stateTip(r))}">${esc(st.pill(r))}</span>`; };
 const srcCells = r => `<td class="num">${prLink(r)}</td><td class="pr-title">${esc(r.title)}</td><td>${person(r.author, r.authorKind)}</td>`;
 const mergedCell = r => `<td class="num">${r.mergedAt ? dur(since(r.mergedAt)) : `<span class="mute" title="GitHub reports this PR as ${esc((r.sourceState || "unknown").toLowerCase())}">not merged</span>`}</td>`;
 
-$("sub").innerHTML = `Backport progress per release branch of <a href="${esc(REPO)}">${esc(DATA.repo)}</a>.
-  Generated ${esc(DATA.generatedAt)} (<span id="ago"></span>) from GitHub's pull request data, the bot's comments`
-  + (DATA.boardError ? "." : " and the release project boards.");
-freshness();
-setInterval(freshness, 60000);
+freshLine(`Backport progress per release branch of <a href="${esc(REPO)}">${esc(DATA.repo)}</a>.`,
+  ", the bot's comments" + (DATA.boardError ? "" : " and the release project boards"));
 const WINDOW = `The bot's comments are read on PRs merged into ${esc(DATA.defaultBranch || "the default branch")} since ${esc(DATA.windowFrom || "?")} (the last ${DATA.windowDays} days) and on every older PR that a board or a sweep tracks: a suggestion on a PR merged more than ${DATA.windowDays} days ago is not shown unless a board or a sweep tracks it.`;
 $("winDays").textContent = DATA.windowDays;
 const boardLink = rel => { const url = httpsUrl(PER[rel].boardUrl);
@@ -167,7 +167,7 @@ $("boardLinks").innerHTML = RELS.map(boardLink).join(", ");
 const bad = DATA.releases.filter(r => PER[r].boardProblem);
 if (DATA.boardError) {
   $("boardNote").hidden = false;
-  $("boardNote").textContent = `The release project boards were not read (${DATA.boardError}). This page therefore shows only the bot's comments and the sweep PRs: it cannot see which PRs have board status "To be backported" or "Done", so no row is called waiting or backported, no line states a board status, and a PR that is already backported still shows its last sweep state. `
+  $("boardNote").textContent = `The release project boards were not read (${DATA.boardError}). This page therefore shows only the bot's comments and the sweep PRs: it cannot see which PRs have board status "${BOARD_MARKED}" or "${BOARD_DONE}", so no row is called waiting or backported, no line states a board status, and a PR that is already backported still shows its last sweep state. `
     + "Reading organisation project boards needs a token with read access to organisation projects; the workflow's default token cannot read them.";
 } else if (bad.length) {
   $("boardNote").hidden = false;
@@ -195,7 +195,7 @@ $("unfinSub").textContent = (!anyBoard
   : !unreadRels.length ? "Every tracked (source PR, release) pair whose board status on that release's board is not Done. "
   : "Every tracked (source PR, release) pair whose board status on that release's board is not Done, plus every tracked pair of "
     + `${andList(unreadRels)}: ${unreadRels.length > 1 ? "their boards were" : "its board was"} not read, so the page cannot say which of those are Done. `)
-  + "A pair is tracked when the bot's comment names the release, its board status is \"To be backported\", or a sweep PR lists it.";
+  + `A pair is tracked when the bot's comment names the release, its board status is "${BOARD_MARKED}", or a sweep PR lists it.`;
 for (const r of unfinished) {
   r.mergedSort = since(r.mergedAt) ?? -Infinity;
   r.stateRank = STATE_ORDER.indexOf(r.state);
@@ -217,7 +217,7 @@ $("totals").textContent = `${pairsText(unfinished.length)}: ${andList(RELS.map(r
   + `one table per release below, which together hold all ${unfinished.length}. All releases has one row for each of the ${nPRs(across.length).replace("PR", "source PR")} among them.`;
 
 $("fState").innerHTML += STATE_ORDER.filter(s => anyBoard || !["waiting", "not-merged", "other-status"].includes(s))
-  .map(s => `<option value="${s}">${STATE_NAME[s]}</option>`).join("");
+  .map(s => `<option value="${s}">${STATE[s].name}</option>`).join("");
 
 // The release summary: per release, the pairs in each state (what the boxes at the top of the page used to show).
 function releaseSummary(rel) {
@@ -227,8 +227,8 @@ function releaseSummary(rel) {
   return `<ul class="relcounts" aria-label="Release ${esc(rel)} counts">`
     + (c.boardRead ? line(s.suggested, "suggested, not on the board", "The bot's comment names this release; no sweep lists it and the PR is not on the board")
       : line(s.suggested, "suggested", `The bot's comment names this release and no sweep lists it; ${unread}`))
-    + (c.boardRead ? line(s.waiting, "waiting", 'Board status "To be backported"; not in an open or merged sweep', true) : "")
-    + line(s["not-merged"], "source not merged", 'Board status "To be backported", but the source PR is not merged')
+    + (c.boardRead ? line(s.waiting, "waiting", `Board status "${BOARD_MARKED}"; not in an open or merged sweep`, true) : "")
+    + line(s["not-merged"], "source not merged", `Board status "${BOARD_MARKED}", but the source PR is not merged`)
     + line(s["other-status"], "not marked", "On the board with another board status")
     + line(s["open-sweep"], c.openSweeps.length ? `in open sweep ${c.openSweeps.map(sweepLink).join(", ")}` : "in an open sweep (none open)",
       "Under Applied in the open sweep PR", true)
@@ -343,7 +343,7 @@ if (recent.length > shown) {
   label();
 }
 
-$("howNote").innerHTML = `This page reads the bot's comments (step 1), the board status of each PR on each release board (steps 2 and 4: "To be backported" and Done), and the sweep PRs and their bodies (step 3). `
+$("howNote").innerHTML = `This page reads the bot's comments (step 1), the board status of each PR on each release board (steps 2 and 4: "${BOARD_MARKED}" and ${BOARD_DONE}), and the sweep PRs and their bodies (step 3). `
   + `"suggested" is step 1 without step 2; "waiting" is step 2 before step 3; "in open sweep", "needs attention" and "skipped" are step 3; "sweep merged" is between steps 3 and 4; "backported" is step 4. `
   + `"source not merged", "not marked", "reverted" and "sweep closed" fit no step: see the legend under the table heading. `
   + `A backport made with the manual workflow is seen only through its board status. The page does not read the release branches, so a board status set to Done by hand counts as backported too. `

@@ -98,10 +98,11 @@ function siteNav(current) {
     `<a href="${href(path)}"${label === current ? ' aria-current="page"' : ""}>${label}</a>`).join("");
 }
 
-// Freshness line: intro (HTML), then when the data was generated and how long ago; a warning when over an hour.
-function freshLine(intro) {
+// Freshness line: intro (HTML), then when the data was generated and how long ago, from GitHub's pull request data
+// and sources (more sources, as ", the bot's comments"); a warning when over an hour.
+function freshLine(intro, sources = "") {
   $("sub").innerHTML = `${intro}
-  Generated ${esc(DATA.generatedAt)} (<span id="ago"></span>) from GitHub's pull request data.`;
+  Generated ${esc(DATA.generatedAt)} (<span id="ago"></span>) from GitHub's pull request data${sources}.`;
   freshness();
   setInterval(freshness, 60000);
 }
@@ -137,6 +138,22 @@ function drawCards() {
   $("cards").innerHTML = cards.map(([, v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
   $("cardsNote").textContent = CARDS_NOTE;
 }
+
+// The pages that list PRs by person (Review Tracking, Author View): the turn and approval-tag filters (the selects
+// #fStage and #fTag), the per-person summary numbers, the table headers that are numbers, and the footer.
+function fillTurnTagFilters() {
+  $("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(L[k])}</option>`).join("");
+  $("fTag").innerHTML += TAG_ORDER.map(k => `<option value="${k}">${TAG_LABEL[k]}</option>`).join("");
+}
+// turn, tag: the filters' values ("" = any; tag "none" = no current approval).
+const matchesTurnTag = (p, turn, tag) => (!turn || p.stage === turn)
+  && (!tag || (tag === "none" ? !p.approvals.length : p.approvals.includes(tag)));
+const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span class="lbl">${label}</span></div>`;
+const NUM_HEAD = new Set(["PR", "Age", "Idle"]);
+// extra: said after the data.json link.
+const prFooter = (extra = "") => `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
+  ${S.truncated ? `PRs with more data than one query reads are marked "partial data" (${S.truncated} now). ` : ""}
+  Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>${extra}.`;
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a
 // button; st: {key, dir}. The first click on a column sorts numbers largest first and text A to Z; the next

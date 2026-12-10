@@ -69,18 +69,13 @@ freshLine(`Open pull requests in <a href="https://github.com/${esc(DATA.repo)}/p
 // Per-author table: the All open PRs columns from the shared cells, without Author.
 const AUTHOR_HEAD = ["PR", "Title", "Age", "Idle", "Reviewers", "Checks", "Status"];
 // The turn and approval filters: a PR matches when its turn and tags match both.
-const fTurn = () => $("fStage").value, fTagV = () => $("fTag").value;
-const prMatches = p => (!fTurn() || p.stage === fTurn())
-  && (!fTagV() || (fTagV() === "none" ? !p.approvals.length : p.approvals.includes(fTagV())));
-$("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(L[k])}</option>`).join("");
-$("fTag").innerHTML += TAG_ORDER.map(k => `<option value="${k}">${TAG_LABEL[k]}</option>`).join("");
-const NUM_HEAD = new Set(["PR", "Age", "Idle"]);
+const prMatches = p => matchesTurnTag(p, $("fStage").value, $("fTag").value);
+fillTurnTagFilters();
 function authorHtml(a) {
   const rows = a.prs.filter(n => prMatches(prByNum[n])).map(n => {
     const p = prByNum[n], c = prCells(p);
     return `<tr>${c.pr}${c.title}${c.age}${c.idle}<td>${reviewerCell(p)}</td>${c.checks}${c.stage}</tr>`;
   }).join("");
-  const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span class="lbl">${label}</span></div>`;
   // A user's PRs link to GitHub's search; a bot's login does not work in that search the same way, so it gets none.
   const gh = a.kind === "user"
     ? `<a href="https://github.com/${esc(DATA.repo)}/pulls?q=${encodeURIComponent("is:open is:pr author:" + a.login)}">Open ${esc(a.login)}'s PRs on GitHub</a> &middot; `
@@ -117,9 +112,7 @@ function drawAuthors() {
 sortable(aHeads, aSort, drawAuthors);
 ["q", "fStage", "fTag"].forEach(id => $(id).addEventListener("input", drawAuthors));
 drawAuthors();
-$("foot").innerHTML = `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
-  ${S.truncated ? `PRs with more data than one query reads are marked "partial data" (${S.truncated} now). ` : ""}
-  Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a> (per-author numbers under <code>authors</code>).`;
+$("foot").innerHTML = prFooter(" (per-author numbers under <code>authors</code>)");
 </script>
 </body>
 </html>

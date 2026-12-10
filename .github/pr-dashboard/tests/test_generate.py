@@ -1068,7 +1068,8 @@ class SiteTest(unittest.TestCase):
                 self.assertFalse(m.group(1).startswith("/"), (template, m.group(0)))
         # The shared helpers live once, in shared.js.
         for name in ("const esc", "const since", "const dur", "const prCells", "function checksCell", "function freshness",
-                     "const cards", "function sortable"):
+                     "const cards", "function sortable", "const stat", "const NUM_HEAD", "function fillTurnTagFilters",
+                     "const matchesTurnTag", "const prFooter"):
             self.assertEqual(sum(read_src(t).count(name) for t in self.PAGES), 0, name)
             self.assertEqual(read_src("shared.js").count(name), 1, name)
 
