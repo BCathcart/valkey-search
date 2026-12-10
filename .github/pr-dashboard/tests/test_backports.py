@@ -1003,5 +1003,39 @@ class Polish(unittest.TestCase):
         self.assertIn("other-status", bp.STATES)
 
 
+class ReleaseBoardsTest(unittest.TestCase):
+    """BOARDS (release -> project number) is the only place a release board is configured."""
+
+    def test_every_configured_release_is_read_and_listed(self):
+        boards = {n: {"options": ["Todo", bp.MARKED_LABEL, bp.DONE_LABEL], "items": []} for n in bp.BOARDS.values()}
+        api = FakeApi([comments_node(8, ELIG.format("`9.9`"))], {}, boards)
+        with api:
+            raw = bp.fetch_raw("t", "o", "r", "board-token", NOW)
+        self.assertEqual(api.board_calls, list(bp.BOARDS.values()))  # one read per configured board
+        raw["repo"] = "o/r"
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        per = d["perRelease"]
+        self.assertEqual({rel: per[rel]["project"] for rel in bp.BOARDS}, bp.BOARDS)
+        self.assertTrue(all(per[rel]["boardRead"] for rel in bp.BOARDS))
+        # A release the bot names that has no board: listed, never read, and not counted as an unread board.
+        self.assertEqual((per["9.9"]["project"], per["9.9"]["boardRead"]), (None, False))
+        self.assertEqual((d["boardsRead"], d["overview"]["unreadBoards"]), (True, []))
+
+    def test_tracked_pairs_is_the_one_definition(self):
+        """fetch_raw() reads the comments of the PRs tracked_numbers() names, and classify() makes a row of every
+        pair tracked_pairs() names: widening the rule in tracked_pairs() widens both."""
+        raw = raw_fixture()
+        on_board = {rel: {it["number"]: it for it in b["items"]} for rel, b in raw["boards"].items()}
+        sweeps = [{"release": bp.release_of(pr), "rows": bp.parse_sweep_body(pr["body"])} for pr in raw["sweeps"]]
+        pairs = bp.tracked_pairs(sweeps, on_board, {})
+        self.assertEqual(bp.tracked_numbers(raw["sweeps"], raw["boards"]), {n for n, _ in pairs})
+        self.assertEqual(pairs, {(1, "1.3"), (2, "1.3"), (4, "1.3"), (3, "1.3"), (5, "1.3")})  # not #7: Done only
+        full = [dict(s, number=i, state="merged", at="x") for i, s in enumerate(sweeps)]
+        self.assertEqual(set(bp.classify(full, {}, on_board)), pairs)
+        with mock.patch.object(bp, "tracked_pairs", lambda *a: pairs | {(99, "1.3")}):
+            self.assertIn(99, bp.tracked_numbers(raw["sweeps"], raw["boards"]))
+            self.assertIn((99, "1.3"), bp.classify(full, {}, on_board))
+
+
 if __name__ == "__main__":
     unittest.main()

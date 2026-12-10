@@ -47,8 +47,11 @@ PROJECT_OWNER = "valkey-io"
 SWEEP_HEAD = "agent/backport/sweep/"
 SWEEP_TITLE = "[backport] Backport sweep for "
 BOT_LOGIN = "valkeyrie-ops"
-# The bot compares the Status value case-insensitively (1.0 and 1.1 say "To Be Backported").
-MARKED = "to be backported"
+# The two board status values the bot acts on: the label as the boards spell it (and as warnings name it), and the
+# lower-case value it is matched with. The bot compares the Status value case-insensitively (1.0 and 1.1 say "To Be
+# Backported"). The page script spells the same labels in BOARD_MARKED and BOARD_DONE (a test ties them).
+MARKED_LABEL, DONE_LABEL = "To be backported", "Done"
+MARKED, DONE = MARKED_LABEL.lower(), DONE_LABEL.lower()
 RECENT_DAYS = 30
 # Recently backported shows this many rows; the rest are folded behind one control on the page.
 RECENT_SHOWN = 20
@@ -61,7 +64,6 @@ SEARCH_CAP = 1000
 
 STATES = ("suggested", "waiting", "not-merged", "other-status", "open-sweep", "merged", "attention", "skipped",
           "reverted", "closed", "backported")
-DONE = "done"
 SECTIONS = {"## applied": "applied", "## skipped": "skipped", "## needs attention": "attention"}
 
 SWEEP_SEARCH = """
@@ -292,8 +294,82 @@ def norm(v):
     return (v or "").strip().lower()
 
 
+def tracked_pairs(sweeps, on_board, suggested):
+    """The (source PR number, release) pairs the page tracks, the one definition: a sweep body for that release lists
+    the PR (under Applied, Skipped or Needs attention), its board status on that release's board is "To be
+    backported", or the bot's eligibility comment names the release. Board status Done alone does not track a pair:
+    the boards also hold PRs that were simply part of the release.
+
+    sweeps: [{"release", "rows"}] (rows as parse_sweep_body returns them). on_board: {release: {number: {"status"}}}
+    for the boards to use, or None. suggested: {number: set of releases}.
+    """
+    pairs = set()
+    for s in sweeps:
+        for sec in ("applied", "skipped", "attention"):
+            pairs.update((r["number"], s["release"]) for r in s["rows"][sec])
+    for rel, items in (on_board or {}).items():
+        pairs.update((n, rel) for n, c in items.items() if norm(c.get("status")) == MARKED)
+    for n, rels in suggested.items():
+        pairs.update((n, rel) for rel in rels)
+    return pairs
+
+
+def pair_state(n, rel, sweeps, reverts, status_now, src):
+    """(state, sweep, sweep row) of one tracked pair: the first rule that applies. The numbers are the rules of
+    classify()'s docstring; STATES is in display order, not in this order.
+
+    status_now: the PR's board status on this release's board, lower case ("" when it is not on the board or has no
+    Status), or None when the board was not read. src: the source PR node ({} when not read).
+    """
+    def latest(states, sec):
+        hits = [(s, r) for s in sweeps if s["release"] == rel and s["state"] in states
+                for r in s["rows"][sec] if r["number"] == n]
+        return max(hits, key=lambda h: (h[0]["at"] or "", h[0]["number"])) if hits else (None, None)
+
+    newest = lambda hs: max(hs, key=lambda h: (h[0]["at"], h[0]["number"]))
+    merged = [(sw, row) for sw in sweeps if sw["release"] == rel and sw["state"] == "merged"
+              for row in sw["rows"]["applied"] if row["number"] == n]
+    live = [h for h in merged if h[0]["number"] not in reverts]
+    # 0. Merged into a sweep branch: a fix to the sweep, not a backport.
+    if (src.get("baseRefName") or "").startswith(SWEEP_HEAD):
+        return ("sweep-fix",) + latest(("open", "merged", "closed"), "applied")
+    # 1. Board status Done.
+    if status_now == DONE:
+        return ("backported",) + (newest(live) if live else (None, None))
+    # 2. Under Applied in the open sweep.
+    s, r = latest(("open",), "applied")
+    if s:
+        return "open-sweep", s, r
+    # 3. Under Applied in a merged sweep; reverted when every such sweep was reverted.
+    if merged:
+        return ("merged",) + newest(live) if live else ("reverted",) + newest(merged)
+    # 4. Under Needs attention or Skipped in the open sweep.
+    for state in ("attention", "skipped"):
+        s, r = latest(("open",), state)
+        if s:
+            return state, s, r
+    # 5. Board status "To be backported": waiting, or not-merged when the source PR is open or closed unmerged.
+    if status_now == MARKED:
+        unmerged = src.get("state") in ("OPEN", "CLOSED") and not src.get("mergedAt")
+        return ("not-merged" if unmerged else "waiting"), None, None
+    # 6. On the board with any other board status.
+    if status_now:
+        return "other-status", None, None
+    # 7. Under Applied in a closed sweep (the latest).
+    s, r = latest(("closed",), "applied")
+    if s:
+        return "closed", s, r
+    # 8. Under Needs attention or Skipped in a merged or closed sweep (the latest).
+    for state in ("attention", "skipped"):
+        s, r = latest(("merged", "closed"), state)
+        if s:
+            return state, s, r
+    # 9. Only the bot's comment names it.
+    return "suggested", None, None
+
+
 def classify(sweeps, reverts, status, sources=None, suggested=None):
-    """One row per (source PR, release) in scope.
+    """One row per tracked (source PR, release) pair (tracked_pairs), with its state (pair_state).
 
     sweeps: list of {"number", "release", "state" (open/merged/closed), "at" (time
       merged, closed or opened), "rows" (parse_sweep_body output)}.
@@ -305,10 +381,7 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
     sources: {source PR number: {"state", "mergedAt", "baseRefName", ...}} (may be partial).
     suggested: {source PR number: set of releases the bot's eligibility comment names}.
 
-    In scope: a pair the bot's comment names, board status "To be
-    backported", or a pair a sweep body lists. Board status Done alone is not in
-    scope: the boards also hold PRs that were simply part of the release.
-    Returns {(number, release): {...}}. First rule that applies:
+    Returns {(number, release): {...}}. The state is the first rule that applies:
       0. the PR was merged into a sweep branch: sweep-fix (a fix to the sweep, not a backport)
       1. board status Done: backported (the page's one test for it); closedOnly
          names the sweeps when the only sweeps that listed it were closed unmerged
@@ -324,65 +397,14 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
       9. only the bot's comment names it: suggested
     """
     sources, suggested = sources or {}, suggested or {}
-    keys = set()
-    for s in sweeps:
-        for sec in ("applied", "skipped", "attention"):
-            keys.update((r["number"], s["release"]) for r in s["rows"][sec])
-    for rel, on_board in (status or {}).items():
-        keys.update((n, rel) for n, c in on_board.items() if norm(c.get("status")) == MARKED)
-    for n, rels in suggested.items():
-        keys.update((n, rel) for rel in rels)
-
-    def latest(rel, states, sec, n):
-        hits = [(s, r) for s in sweeps if s["release"] == rel and s["state"] in states
-                for r in s["rows"][sec] if r["number"] == n]
-        return max(hits, key=lambda h: (h[0]["at"] or "", h[0]["number"])) if hits else (None, None)
-
     out = {}
-    for n, rel in keys:
+    for n, rel in tracked_pairs(sweeps, status, suggested):
         read = status is not None and rel in status
         c = (status[rel].get(n) if read else None) or {}
         status_now = norm(c.get("status")) if read else None  # "" = not on the board, or on it without a Status
-        src = sources.get(n) or {}
         listed = [s for s in sweeps if s["release"] == rel
                   and any(r["number"] == n for sec in s["rows"].values() for r in sec)]
-        merged = [(sw, row) for sw in sweeps if sw["release"] == rel and sw["state"] == "merged"
-                  for row in sw["rows"]["applied"] if row["number"] == n]
-        live = [h for h in merged if h[0]["number"] not in reverts]
-        newest = lambda hs: max(hs, key=lambda h: (h[0]["at"], h[0]["number"]))
-        res = None
-        if (src.get("baseRefName") or "").startswith(SWEEP_HEAD):
-            res = ("sweep-fix",) + latest(rel, ("open", "merged", "closed"), "applied", n)
-        if not res and status_now == DONE:
-            res = ("backported",) + (newest(live) if live else (None, None))
-        if not res:
-            s, r = latest(rel, ("open",), "applied", n)
-            if s:
-                res = ("open-sweep", s, r)
-        if not res and merged:
-            res = ("merged",) + newest(live) if live else ("reverted",) + newest(merged)
-        for state, sec in (("attention", "attention"), ("skipped", "skipped")):
-            if not res:
-                s, r = latest(rel, ("open",), sec, n)
-                if s:
-                    res = (state, s, r)
-        if not res and status_now == MARKED:
-            unmerged = src.get("state") in ("OPEN", "CLOSED") and not src.get("mergedAt")
-            res = ("not-merged" if unmerged else "waiting", None, None)
-        if not res and status_now:
-            res = ("other-status", None, None)
-        if not res:
-            s, r = latest(rel, ("closed",), "applied", n)
-            if s:
-                res = ("closed", s, r)
-        for state, sec in (("attention", "attention"), ("skipped", "skipped")):
-            if not res:
-                s, r = latest(rel, ("merged", "closed"), sec, n)
-                if s:
-                    res = (state, s, r)
-        if not res:
-            res = ("suggested", None, None)
-        state, s, r = res
+        state, s, r = pair_state(n, rel, sweeps, reverts, status_now, sources.get(n) or {})
         closed_only = sorted(x["number"] for x in listed) if state == "backported" and listed and all(
             x["state"] == "closed" for x in listed) else None
         out[(n, rel)] = {
@@ -470,7 +492,7 @@ def board_problem(items, options=()):
         return 'the board has no single-select "Status" field (it may have been renamed)'
     if options:
         names = {norm(o) for o in options}
-        missing = [label for key, label in ((MARKED, "To be backported"), (DONE, "Done")) if key not in names]
+        missing = [label for label in (MARKED_LABEL, DONE_LABEL) if label.lower() not in names]
         if missing:
             want = " or ".join('"' + m + '"' for m in missing)
             return f"the Status field has no {want} option (its options: {', '.join(options)[:200]})"
@@ -479,7 +501,8 @@ def board_problem(items, options=()):
     if all(it.get("status") is None for it in items):
         return 'no PR on the board has a "Status" value (the field may be missing or renamed)'
     if not any(norm(it.get("status")) in (MARKED, DONE) for it in items):
-        return 'no PR on the board has board status "To be backported" or "Done" (the Status values may have been renamed)'
+        return (f'no PR on the board has board status "{MARKED_LABEL}" or "{DONE_LABEL}" '
+                "(the Status values may have been renamed)")
     return None
 
 
@@ -499,14 +522,12 @@ NO_PROJECT_TOKEN = "no PROJECT_TOKEN was given to this run"
 
 
 def tracked_numbers(sweeps, boards):
-    """Source PRs a sweep body lists or that have board status "To be backported" (raw API answers, before build)."""
-    nums = set()
-    for pr in sweeps:
-        if release_of(pr):
-            nums |= {r["number"] for sec in parse_sweep_body(pr.get("body")).values() for r in sec}
-    for b in boards.values():
-        nums |= {it["number"] for it in b["items"] if norm(it.get("status")) == MARKED}
-    return nums
+    """Source PRs that a sweep or a board tracks (tracked_pairs without the suggestions, which are not read yet), from
+    the raw API answers: fetch_raw() reads their comments even when they were merged before the window.
+    Every board read counts here, also one that later fails board_problem()."""
+    parsed = [{"release": release_of(pr), "rows": parse_sweep_body(pr.get("body"))} for pr in sweeps if release_of(pr)]
+    on_board = {rel: {it["number"]: it for it in b["items"]} for rel, b in boards.items()}
+    return {n for n, _ in tracked_pairs(parsed, on_board, {})}
 
 
 def fetch_raw(token, owner, repo, board_token, now):
@@ -549,11 +570,11 @@ def fetch_raw(token, owner, repo, board_token, now):
 
 # --- building -------------------------------------------------------------
 
-def build(raw, now, token=None, owner=None, repo=None, fetch=None):
-    """Page data from raw API answers. fetch(numbers, fields) -> {number: node} reads PRs by number."""
-    fetch = fetch or (lambda nums, fields: fetch_by_number(token, owner, repo, nums, fields))
-    gh = f"https://github.com/{raw.get('repo', '')}"
-    sweeps, sweep_warnings = [], []
+def read_sweeps(raw, gh):
+    """(sweeps, warnings) from the sweep search: one entry per bot sweep PR into its own release, with its state
+    (sweep_state), the time it merged, closed or opened ("at") and its parsed body ("rows"). A body whose format looks
+    changed gives a warning entry, also printed."""
+    sweeps, warnings = [], []
     for pr in raw["sweeps"]:
         rel = release_of(pr)
         if not rel:
@@ -563,51 +584,69 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
         rows = parse_sweep_body(pr.get("body"), problems)
         url = https(pr.get("url")) or f"{gh}/pull/{pr['number']}"
         if problems:
-            sweep_warnings.append({"number": pr["number"], "url": url, "release": rel, "state": st, "problems": problems})
+            warnings.append({"number": pr["number"], "url": url, "release": rel, "state": st, "problems": problems})
             print(f"warning: sweep #{pr['number']} ({rel}, {st}) body: {'; '.join(problems)}", file=sys.stderr)
         sweeps.append({"number": pr["number"], "release": rel, "state": st, "url": url,
                        "title": pr["title"], "createdAt": pr["createdAt"], "mergedAt": pr.get("mergedAt"),
                        "closedAt": pr.get("closedAt"),
                        "at": pr.get("mergedAt") or pr.get("closedAt") or pr["createdAt"], "rows": rows})
+    return sweeps, warnings
+
+
+def read_reverts(raw, sweeps):
+    """{sweep number: {"number", "url", "mergedAt"}}: the merged GitHub "Revert" PR of each sweep found, into the
+    sweep's own release."""
     by_num = {s["number"]: s for s in sweeps}
     reverts = {}
     for pr in raw["reverts"]:
         hit = reverted_sweep(pr)
         if hit and hit[0] in by_num and by_num[hit[0]]["release"] == hit[1]:
             reverts[hit[0]] = {"number": pr["number"], "url": https(pr.get("url")), "mergedAt": pr["mergedAt"]}
+    return reverts
 
+
+def read_suggestions(raw):
+    """(read, suggested, warnings): the PRs whose comments were read ({number: node}; the merged-PR search first,
+    then the older tracked PRs), the releases the bot's comments suggest (suggestions()), and the format warnings,
+    also printed. A search that found more PRs than it returns (SEARCH_CAP) is a warning too."""
     read = {}
     for pr in (raw.get("eligibility") or []) + (raw.get("eligibilityExtra") or []):
         read.setdefault(pr["number"], pr)
-    sugg, elig_warnings = suggestions(list(read.values()))
+    suggested, warnings = suggestions(list(read.values()))
     if (raw.get("eligibilityCount") or 0) > SEARCH_CAP:
-        elig_warnings.append({"number": None, "url": None, "problem":
-                              f"the search for merged PRs found {raw['eligibilityCount']} but returns at most {SEARCH_CAP}, so some PRs' comments were not read"})
-    for w in elig_warnings:
+        warnings.append({"number": None, "url": None, "problem":
+                         f"the search for merged PRs found {raw['eligibilityCount']} but returns at most {SEARCH_CAP}, so some PRs' comments were not read"})
+    for w in warnings:
         print(f"warning: PR #{w['number']}: {w['problem']}", file=sys.stderr)
+    return read, suggested, warnings
 
-    boards_ok = raw.get("boardError") is None
-    status, board_prs, board_problems = None, {}, {}
-    if boards_ok:
-        status = {}
-        for rel, b in raw["boards"].items():
-            for it in b["items"]:
-                board_prs[it["number"]] = it["pr"]
-            problem = board_problem(b["items"], b.get("statusOptions", ()))
-            if problem:
-                board_problems[rel] = problem
-                print(f"warning: board {rel} (project {b['project']}): {problem}; "
-                      "its waiting and backported rows are left out", file=sys.stderr)
-                continue
-            status[rel] = {it["number"]: {"status": it["status"], "at": it.get("statusAt")} for it in b["items"]}
 
-    numbers = {r["number"] for s in sweeps for sec in s["rows"].values() for r in sec} | set(sugg)
-    numbers |= {n for on_board in (status or {}).values() for n, c in on_board.items() if norm(c["status"]) == MARKED}
-    sources = dict(board_prs)
-    need = numbers - set(sources)
-    sources.update(fetch(need, SOURCE_FIELDS) if need else {})
-    states = classify(sweeps, reverts, status, sources, sugg)
+def read_boards(raw):
+    """(status, board_prs, problems) from the boards read.
 
+    status: {release: {number: {"status", "at"}}} of the boards that pass board_problem(), or None when no board was
+    read (boardError). board_prs: {number: PR node} of every board read, also those that fail the check (they spare
+    reading those PRs by number). problems: {release: why its board is not used}, each also printed.
+    """
+    if raw.get("boardError") is not None:
+        return None, {}, {}
+    status, board_prs, problems = {}, {}, {}
+    for rel, b in raw["boards"].items():
+        for it in b["items"]:
+            board_prs[it["number"]] = it["pr"]
+        problem = board_problem(b["items"], b.get("statusOptions", ()))
+        if problem:
+            problems[rel] = problem
+            print(f"warning: board {rel} (project {b['project']}): {problem}; "
+                  "its waiting and backported rows are left out", file=sys.stderr)
+            continue
+        status[rel] = {it["number"]: {"status": it["status"], "at": it.get("statusAt")} for it in b["items"]}
+    return status, board_prs, problems
+
+
+def source_rows(states, sources, gh):
+    """(rows, fixes): one page row per classified pair, sorted by release then number, with its source PR's fields;
+    pairs in state sweep-fix go to fixes instead (they are fixes to a sweep, not backports)."""
     rows, fixes = [], []
     for (n, rel), st in sorted(states.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         src = sources.get(n) or {}
@@ -620,38 +659,53 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
         }
         row.pop("rowTitle")
         (fixes if st["state"] == "sweep-fix" else rows).append(row)
-    fix_keys = {(f["number"], f["release"]) for f in fixes}
+    return rows, fixes
 
+
+def open_sweep_rows(sweeps, fix_keys, fetch, token, owner, repo, now):
+    """The open sweep PRs as the reviewers page shapes them (generate.shape), plus their release and the source PRs
+    their body lists. Reads, only when a sweep is open: the reviewer pools file (when there is a token) and the open
+    sweep PRs by number with generate.PR_FIELDS."""
     open_nums = [s["number"] for s in sweeps if s["state"] == "open"]
-    open_prs = []
-    if open_nums:
-        pools = generate.fetch_pools(token, owner, repo) if token else None
-        fp, mt = pools or ([], [])
-        nodes = fetch(open_nums, generate.PR_FIELDS)  # the same fields as the reviewers page, so the same cells
-        for num in sorted(open_nums):
-            sw = by_num[num]
-            p = generate.shape(nodes[num], set(fp), set(mt), now)
-            p["url"] = https(p.get("url")) or sw["url"]
-            p["release"] = sw["release"]
-            applied = [r["number"] for r in sw["rows"]["applied"]]
-            p["applied"] = [x for x in applied if (x, sw["release"]) not in fix_keys]
-            p["fixes"] = [x for x in applied if (x, sw["release"]) in fix_keys]
-            p["attention"] = [r["number"] for r in sw["rows"]["attention"]]
-            p["skipped"] = [r["number"] for r in sw["rows"]["skipped"]]
-            open_prs.append(p)
+    if not open_nums:
+        return []
+    by_num = {s["number"]: s for s in sweeps}
+    pools = generate.fetch_pools(token, owner, repo) if token else None
+    fp, mt = pools or ([], [])
+    nodes = fetch(open_nums, generate.PR_FIELDS)  # the same fields as the reviewers page, so the same cells
+    out = []
+    for num in sorted(open_nums):
+        sw = by_num[num]
+        p = generate.shape(nodes[num], set(fp), set(mt), now)
+        p["url"] = https(p.get("url")) or sw["url"]
+        p["release"] = sw["release"]
+        applied = [r["number"] for r in sw["rows"]["applied"]]
+        p["applied"] = [x for x in applied if (x, sw["release"]) not in fix_keys]
+        p["fixes"] = [x for x in applied if (x, sw["release"]) in fix_keys]
+        p["attention"] = [r["number"] for r in sw["rows"]["attention"]]
+        p["skipped"] = [r["number"] for r in sw["rows"]["skipped"]]
+        out.append(p)
+    return out
 
-    # Recently backported: rows whose board status is Done, by the time the Status value
-    # was last set (the closest the API gives to "became Done"). A Done pair whose
-    # only sweeps were closed unmerged stays listed whatever its age, so its caveat
-    # cannot leave the page while the pair still counts as backported.
-    cutoff = now - timedelta(days=RECENT_DAYS)
-    in_window = lambda r: bool(r["boardStatusAt"]) and generate.parse_ts(r["boardStatusAt"]) >= cutoff
-    recent = sorted((r for r in rows if r["state"] == "backported" and (in_window(r) or r["closedOnly"])),
-                    key=lambda r: r["boardStatusAt"] or "", reverse=True)
 
+def done_recently(row, now):
+    """The pair's board status was set (the closest the API gives to "became Done") in the last RECENT_DAYS days."""
+    return bool(row["boardStatusAt"]) and generate.parse_ts(row["boardStatusAt"]) >= now - timedelta(days=RECENT_DAYS)
+
+
+def recently_backported(rows, now):
+    """Recently backported: backported rows done_recently(), newest first. A Done pair whose only sweeps were closed
+    unmerged stays listed whatever its age, so its caveat cannot leave the page while the pair counts as backported."""
+    return sorted((r for r in rows if r["state"] == "backported" and (done_recently(r, now) or r["closedOnly"])),
+                  key=lambda r: r["boardStatusAt"] or "", reverse=True)
+
+
+def per_release(raw, rows, fixes, sweeps, reverts, status, board_problems, recent, now):
+    """(releases, perRelease): every release a sweep, BOARDS or a row names, in version order, and per release its
+    counts by state and the board facts the page prints (README-backports.md, "perRelease")."""
     releases = sorted({s["release"] for s in sweeps} | set(BOARDS) | {r["release"] for r in rows},
                       key=lambda r: [int(x) if x.isdigit() else 0 for x in r.split(".")])
-    in_scope = {(r["number"], r["release"]) for r in rows} | fix_keys
+    in_scope = {(r["number"], r["release"]) for r in rows} | {(f["number"], f["release"]) for f in fixes}
     per = {}
     for rel in releases:
         rr = [r for r in rows if r["release"] == rel]
@@ -668,11 +722,36 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             "mergedSweeps": sum(1 for s in ss if s["state"] == "merged"),
             "closedSweeps": sum(1 for s in ss if s["state"] == "closed"),
             "revertedSweeps": sum(1 for s in ss if s["number"] in reverts),
-            "recentBackported": sum(1 for r in recent if r["release"] == rel and in_window(r)),
+            "recentBackported": sum(1 for r in recent if r["release"] == rel and done_recently(r, now)),
             "closedOnlyBackported": sum(1 for r in rr if r["state"] == "backported" and r["closedOnly"]),
             "project": BOARDS.get(rel),
             "boardUrl": https((raw["boards"].get(rel) or {}).get("url")),
         }
+    return releases, per
+
+
+def build(raw, now, token=None, owner=None, repo=None, fetch=None):
+    """backports/data.json from the raw API answers of fetch_raw(), in named steps (each prints its own warnings).
+
+    It reads more on the way, through fetch(numbers, fields) -> {number: PR node} (default: fetch_by_number with
+    token, owner and repo): the source PRs no board gives, and, when a sweep is open, the open sweep PRs; and then
+    also the reviewer pools file through generate.fetch_pools (only with a token).
+    """
+    fetch = fetch or (lambda nums, fields: fetch_by_number(token, owner, repo, nums, fields))
+    gh = f"https://github.com/{raw.get('repo', '')}"
+    sweeps, sweep_warnings = read_sweeps(raw, gh)
+    reverts = read_reverts(raw, sweeps)
+    read, sugg, elig_warnings = read_suggestions(raw)
+    status, board_prs, board_problems = read_boards(raw)
+    # Source PRs: a board gives the PRs on it (every pair it tracks); the others are read by number.
+    sources = dict(board_prs)
+    need = {n for n, _ in tracked_pairs(sweeps, None, sugg)} - set(sources)
+    sources.update(fetch(need, SOURCE_FIELDS) if need else {})
+    states = classify(sweeps, reverts, status, sources, sugg)
+    rows, fixes = source_rows(states, sources, gh)
+    open_prs = open_sweep_rows(sweeps, {(f["number"], f["release"]) for f in fixes}, fetch, token, owner, repo, now)
+    recent = recently_backported(rows, now)
+    releases, per = per_release(raw, rows, fixes, sweeps, reverts, status, board_problems, recent, now)
     unfinished = [r for r in rows if r["state"] != "backported"]
     # Releases with a board configured whose board status this run did not use (not read, missing, or failed the check).
     unread = [rel for rel in releases if not per[rel]["boardRead"] and per[rel]["project"]]
