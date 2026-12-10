@@ -71,6 +71,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
 .info { color: var(--info); } .mute { color: var(--muted); }
 .pr-title { min-width: 110px; max-width: 520px; overflow-wrap: anywhere; }
+/* Backport Tracking's tables have up to four release columns: keep titles readable, the table scrolls in its box. */
+#allTbl .pr-title, .relsec .pr-title { min-width: 140px; }
 th.wrap-head { white-space: normal; }
 .nowrap { white-space: nowrap; }
 .star { color: var(--warn); font-size: 13px; margin: 0 2px 0 1px; cursor: help; }
@@ -139,7 +141,5 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
   .legend dl { grid-template-columns: 1fr; }
   .legend dd { margin-bottom: 4px; }
   .pr-title { min-width: 0; }
-  /* Backport Tracking's tables have up to four release columns: keep titles readable, the table scrolls in its box. */
-  #allTbl .pr-title, .relsec .pr-title { min-width: 140px; }
   .count { margin-left: 0; }
 }
