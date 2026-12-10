@@ -71,7 +71,7 @@ class DurationTest(unittest.TestCase):
 
     def test_every_duration_goes_through_the_formatter(self):
         page = reviewers_src()
-        for expr in ("dur(S.medianAgeSeconds)", "dur(S.oldest.ageSeconds)", "dur(S.medianIdleHumanSeconds)",
+        for expr in ("dur(SUMMARY.medianAgeSeconds)", "dur(SUMMARY.oldest.ageSeconds)", "dur(SUMMARY.medianIdleHumanSeconds)",
                      "dur(u.oldestWaitSeconds)", "dur(u.medianWaitSeconds)", "dur(since(p.createdAt))",
                      "dur(since(p.lastHumanActivityAt))", "${dur(x)} ago", "${dur(since(r.statusAt))} ago",
                      "ago(since(r.statusAt))", "ago(since(r.requestedAt))", "const GEN = Date.parse(DATA.generatedAtIso);"):
@@ -246,7 +246,7 @@ class StatusColumnTest(unittest.TestCase):
         self.assertEqual(list(g.STAGES.values()), ["Draft", "Waiting on merge", "Waiting on author", "Needs first review",
                                                    "Waiting on reviewer"])
         page = reviewers_src()
-        self.assertIn("${esc(L[p.stage])}", page)  # the turn pill reads the label from stageLabels
+        self.assertIn("${esc(STAGE_LABEL[p.stage])}", page)  # the turn pill reads the label from stageLabels
         p = {"stage": "merge", "approvals": ["first-pass", "maintainer"], "reviewers": [
             {"login": "mt1", "approvalTag": "maintainer", "statusAt": "2026-12-08T00:00:00Z"},
             {"login": "fp1", "approvalTag": "first-pass", "statusAt": "2026-12-09T20:00:00Z"},

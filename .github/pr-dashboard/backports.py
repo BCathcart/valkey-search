@@ -62,6 +62,8 @@ WINDOW_DAYS = 120
 # The search API returns at most this many results per query.
 SEARCH_CAP = 1000
 
+# The states of a (source PR, release) pair, in display order (the release summaries, the page's STATE table); the
+# rule order that picks a pair's state is in pair_state().
 STATES = ("suggested", "waiting", "not-merged", "other-status", "open-sweep", "merged", "attention", "skipped",
           "reverted", "closed", "backported")
 SECTIONS = {"## applied": "applied", "## skipped": "skipped", "## needs attention": "attention"}
@@ -220,6 +222,7 @@ def parse_eligibility(body):
 
 
 def is_bot_author(author):
+    """The author is the backport bot (a GraphQL Bot whose login starts with BOT_LOGIN)."""
     a = author or {}
     return a.get("__typename") == "Bot" and (a.get("login") or "").lower().startswith(BOT_LOGIN)
 
@@ -285,12 +288,14 @@ def reverted_sweep(pr):
 
 
 def sweep_state(pr):
+    """"merged", "open" or "closed" (closed without merging) of a sweep PR."""
     return "merged" if pr.get("mergedAt") else ("open" if pr.get("state") == "OPEN" else "closed")
 
 
 # --- state rules ----------------------------------------------------------
 
 def norm(v):
+    """A board status value as it is matched: stripped and lower case ("" for none)."""
     return (v or "").strip().lower()
 
 
@@ -436,7 +441,9 @@ def search_all(token, q, query=SWEEP_SEARCH, counts=None):
 
 
 def fetch_board(token, number, repo_full):
-    """(title, url, [{"number", "status", "statusAt", "updatedAt", "pr"}]) for the PRs of repo_full on the board.
+    """(title, url, items, options) of one organisation project board: items are
+    [{"number", "status", "statusAt", "updatedAt", "pr"}] for the PRs of repo_full on it, options the names of its
+    Status field's options (None when it has no single-select "Status" field).
 
     Raises BoardUnavailable when the token may not read organisation projects;
     any other failure (5xx after retries, network) propagates and fails the run.
@@ -507,6 +514,8 @@ def board_problem(items, options=()):
 
 
 def fetch_by_number(token, owner, repo, numbers, fields):
+    """{number: PR node with fields} for the PRs of owner/repo with these numbers, 40 per query; a number GitHub does
+    not know is left out."""
     out = {}
     nums = sorted(set(numbers))
     for i in range(0, len(nums), 40):

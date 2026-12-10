@@ -28,7 +28,7 @@ const TAG_ORDER = ["maintainer", "first-pass", "reviewer"];
 const TAG_LABEL = {maintainer: "\u2713 maintainer", "first-pass": "\u2713 first pass", reviewer: "\u2713 reviewer"};
 const TAG_WHO = {maintainer: "maintainer pool", "first-pass": "first-pass pool", reviewer: "not in a pool"};
 const STATUS = {"Approved": ["ok", "approved"], "Changes requested": ["bad", "changes requested"], "Commented": ["info", "commented"], "Pending": ["mute", "not reviewed"]};
-const L = DATA.stageLabels;
+const STAGE_LABEL = DATA.stageLabels;
 const prByNum = Object.fromEntries((DATA.prs || []).map(p => [p.number, p]));
 // A person's login: a link to their GitHub profile for a user, plain text for a bot or a deleted account.
 const person = (l, kind) => kind === "user" ? `<a href="https://github.com/${encodeURIComponent(l)}">${esc(l)}</a>` : esc(l);
@@ -67,7 +67,7 @@ function stageCell(p) {
     const who = p.reviewers.filter(r => r.approvalTag === k).map(r => `${r.login} approved ${dur(since(r.statusAt))} ago`);
     return `<span class="pill ok" title="${esc(`Current approval (${TAG_WHO[k]}): ${who.join("; ")}. No commits since, apart from merge commits (such as merging the base branch in).`)}">${TAG_LABEL[k]}</span>`;
   });
-  return `<span class="pill ${STAGE_CLASS[p.stage]}" title="${esc(STAGE_TIP[p.stage])}">${esc(L[p.stage])}</span>` + tags.join("");
+  return `<span class="pill ${STAGE_CLASS[p.stage]}" title="${esc(STAGE_TIP[p.stage])}">${esc(STAGE_LABEL[p.stage])}</span>` + tags.join("");
 }
 // Another reviewer's status, short; "re-requested" when GitHub asked them again after their latest review.
 const revLabel = r => (r.dismissed ? "dismissed" : STATUS[r.status][1]) + (r.staleApproval ? ", stale" : "") + (r.reRequested ? ", re-requested" : "");
@@ -116,22 +116,22 @@ function freshness() {
 
 // Headline cards of Review Tracking: [key, value (HTML), label]; Home shows four of them, picked by key (card()).
 // The turn cards follow STAGE_ORDER, one per turn, labelled by TURN_CARD_LABEL.
-const S = DATA.summary;
+const SUMMARY = DATA.summary;
 const TURN_CARD_LABEL = {draft: "drafts", merge: "waiting on merge", author: "waiting on author",
   first: "needs first review (no human GitHub review, non-draft; PR comments not read)", reviewer: "waiting on reviewer"};
-const cards = !S ? [] : [
-  ["open", S.open, "open PRs"],
-  ["medianAge", dur(S.medianAgeSeconds), "median age"],
-  ["oldest", S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageSeconds)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
-  ...STAGE_ORDER.map(k => [k, S.stages[k], TURN_CARD_LABEL[k]]),
-  ["failingCI", S.failing, `failing CI (${S.failingAndConflict} also conflicted)`],
-  ["conflicts", S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
-  ["medianIdle", dur(S.medianIdleHumanSeconds), "median idle (human)"],
+const cards = !SUMMARY ? [] : [
+  ["open", SUMMARY.open, "open PRs"],
+  ["medianAge", dur(SUMMARY.medianAgeSeconds), "median age"],
+  ["oldest", SUMMARY.oldest ? `<a href="${esc(SUMMARY.oldest.url)}">${dur(SUMMARY.oldest.ageSeconds)}</a>` : "-", SUMMARY.oldest ? `oldest (#${SUMMARY.oldest.number})` : "oldest"],
+  ...STAGE_ORDER.map(k => [k, SUMMARY.stages[k], TURN_CARD_LABEL[k]]),
+  ["failingCI", SUMMARY.failing, `failing CI (${SUMMARY.failingAndConflict} also conflicted)`],
+  ["conflicts", SUMMARY.conflicts, "merge conflicts" + (SUMMARY.mergePending ? ` (+${SUMMARY.mergePending} pending)` : "") + ` (${SUMMARY.failingAndConflict} also failing CI)`],
+  ["medianIdle", dur(SUMMARY.medianIdleHumanSeconds), "median idle (human)"],
 ];
 const card = key => cards.find(c => c[0] === key);
 // Said under the cards on every page that shows them.
-const CARDS_NOTE = !S ? "" : `Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). `
-  + `Drafts, the three "waiting on" cards and needs first review are turns: they never overlap and add up to the ${nPRs(S.open).replace(/ /, " open ")}. `
+const CARDS_NOTE = !SUMMARY ? "" : `Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). `
+  + `Drafts, the three "waiting on" cards and needs first review are turns: they never overlap and add up to the ${nPRs(SUMMARY.open).replace(/ /, " open ")}. `
   + `The approval tags are counted under "PRs by whose turn".`;
 // Every card, then the sentence under them.
 function drawCards() {
@@ -142,7 +142,7 @@ function drawCards() {
 // The pages that list PRs by person (Review Tracking, Author View): the turn and approval-tag filters (the selects
 // #fStage and #fTag), the per-person summary numbers, the table headers that are numbers, and the footer.
 function fillTurnTagFilters() {
-  $("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(L[k])}</option>`).join("");
+  $("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(STAGE_LABEL[k])}</option>`).join("");
   $("fTag").innerHTML += TAG_ORDER.map(k => `<option value="${k}">${TAG_LABEL[k]}</option>`).join("");
 }
 // turn, tag: the filters' values ("" = any; tag "none" = no current approval).
@@ -152,7 +152,7 @@ const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span
 const NUM_HEAD = new Set(["PR", "Age", "Idle"]);
 // extra: said after the data.json link.
 const prFooter = (extra = "") => `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
-  ${S.truncated ? `PRs with more data than one query reads are marked "partial data" (${S.truncated} now). ` : ""}
+  ${SUMMARY.truncated ? `PRs with more data than one query reads are marked "partial data" (${SUMMARY.truncated} now). ` : ""}
   Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>${extra}.`;
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a

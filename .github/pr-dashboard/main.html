@@ -56,7 +56,7 @@ const bpNums = !BS ? null : [
   [BS.openSweeps, BS.openSweeps === 1 ? "open sweep PR" : "open sweep PRs", ""],
 ];
 const authorNums = [[DATA.authors.length, "authors with open PRs", "Every author with an open PR, bots included"],
-  [S.stages.author, S.stages.author === 1 ? "PR waiting on author" : "PRs waiting on author", "The Waiting on author column added up: PRs whose turn is Waiting on author"]];
+  [SUMMARY.stages.author, SUMMARY.stages.author === 1 ? "PR waiting on author" : "PRs waiting on author", "The Waiting on author column added up: PRs whose turn is Waiting on author"]];
 // One panel per dashboard, in the nav's order; the whole panel is the link.
 const panel = (path, name, what, nums) => `<a class="dpanel" href="${href(path)}"><span class="dname">${name}</span>`
   + `<span class="dwhat">${what}</span>` + (typeof nums === "string" ? `<span class="dmissing">${nums}</span>` : `<span class="nums">${nums.map(num).join("")}</span>`) + "</a>";

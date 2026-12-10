@@ -3,6 +3,7 @@ needs_node.
 """
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ from unittest import mock
 from helpers import (  # noqa: E402  (helpers puts the generators on sys.path)
     needs_node, node, read_src, run_page, site_data,
 )
+import backports as bp  # noqa: E402
 import generate as g  # noqa: E402
 
 
@@ -142,6 +144,24 @@ class IndependenceTest(unittest.TestCase):
         self.assertNotIn("/issues", src)  # no REST read of an issue
         self.assertNotIn("issue(", src)    # no GraphQL read of an issue
         self.assertNotIn("1346", src)
+
+
+class ChangeGuideTest(unittest.TestCase):
+    """README.md's Change guide names only functions, constants, page names and test classes that exist."""
+
+    def test_names_exist(self):
+        guide = read_src("README.md").split("## Change guide")[1].split("\n## ")[0]
+        pages = "".join(read_src(n) for n in ("shared.js", "main.html", "reviewers.html", "authors.html", "backports.html"))
+        names = set(re.findall(r"`([A-Za-z_][\w.]*)(?:\(\))?`", guide))
+        self.assertGreater(len(names), 40)
+        for name in sorted(names):
+            if name.startswith("test_"):
+                module, _, cls = name.partition(".")
+                self.assertTrue(hasattr(importlib.import_module(module), cls or "__name__"), name)
+            elif name.endswith((".py", ".html", ".js")) or name.startswith("#") or name in ("tests", "file.Class"):
+                continue
+            else:
+                self.assertTrue(hasattr(g, name) or hasattr(bp, name) or re.search(rf"\b{name}\b", pages), name)
 
 
 class NeedsNodeTest(unittest.TestCase):

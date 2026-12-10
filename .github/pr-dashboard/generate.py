@@ -130,6 +130,8 @@ API_CALLS = {"n": 0}
 
 
 def request(url, token, body=None, attempts=3):
+    """One GitHub API request (GET, or POST with body), the decoded JSON answer. A 5xx or network error is retried
+    (attempts in all, waiting 2, 4 ... seconds); any other HTTP error, or the last failure, raises. Counted in API_CALLS."""
     API_CALLS["n"] += 1
     req = urllib.request.Request(url, data=body, headers={
         "Authorization": f"Bearer {token}",
@@ -153,6 +155,7 @@ def request(url, token, body=None, attempts=3):
 
 
 def graphql(token, query, variables):
+    """The data of one GraphQL query; raises when GitHub answers with errors."""
     data = request(f"{API}/graphql", token, json.dumps({"query": query, "variables": variables}).encode())
     if data.get("errors"):
         raise RuntimeError(f"GraphQL errors: {data['errors']}")
@@ -160,6 +163,7 @@ def graphql(token, query, variables):
 
 
 def fetch_prs(token, owner, repo):
+    """Every open PR node of owner/repo (PR_QUERY, 25 per page, oldest first)."""
     nodes, cursor = [], None
     while True:
         conn = graphql(token, PR_QUERY, {"owner": owner, "repo": repo, "cursor": cursor})["repository"]["pullRequests"]
@@ -185,37 +189,49 @@ def fetch_pools(token, owner, repo):
         reason = "file not found (HTTP 404)"
     else:
         try:
-            # GitHub wraps the base64 at 60 columns; drop ASCII whitespace, then decode strictly.
-            pools = json.loads(base64.b64decode(re.sub(r"[ \t\n\r\f\v]+", "", data["content"]), validate=True))
-            if not isinstance(pools, dict):
-                raise ValueError("not a JSON object")
-            out, warnings, seen, folded = [], [], {}, {}
-            for key in ("firstPass", "maintainers"):
-                lst = pools[key]
-                if not isinstance(lst, list) or not all(isinstance(x, str) and x.strip() for x in lst):
-                    raise ValueError(f"{key} must be a list of non-empty logins")
-                kept = []
-                for raw in lst:
-                    login = raw.strip()
-                    if login != raw:
-                        warnings.append(f"login {raw!r} in {key} has surrounding whitespace, using {login!r}")
-                    if login in seen:  # keep the first, so a login in both pools stays first-pass
-                        warnings.append(f"login {login!r} in {key} is already in {seen[login]}, dropped the repeat")
-                        continue
-                    first = folded.setdefault(login.lower(), (login, key))
-                    if first[0] != login:  # matching is exact-case, so keep both spellings
-                        warnings.append(f"login {login!r} in {key} differs only in case from {first[0]!r} "
-                                        f"in {first[1]}, kept both")
-                    seen[login] = key
-                    kept.append(login)
-                out.append(kept)
+            pools, warnings = parse_pools(data["content"])
             for w in warnings:
                 print(f"warning: reviewer pools: {w}", file=sys.stderr)
-            return tuple(out)
+            return pools
         except (ValueError, KeyError, TypeError) as e:  # bad base64 or JSON, wrong shape, missing key
             reason = f"unusable content: {e!r}"
     print(f"warning: reviewer pools unavailable ({reason}), everyone is shown as not in a pool", file=sys.stderr)
     return None
+
+
+def parse_pools(content):
+    """((first_pass, maintainers), warnings) from the pools file's base64 content as the contents API returns it.
+
+    Raises ValueError, KeyError or TypeError when the content is unusable (bad base64 or JSON, not an object, a
+    missing key, a value that is not a list of non-empty logins). A padded login is stripped, a repeated one dropped
+    after its first occurrence (so a login in both pools stays first-pass), and two that differ only in case are both
+    kept; each repair is a warning.
+    """
+    # GitHub wraps the base64 at 60 columns; drop ASCII whitespace, then decode strictly.
+    pools = json.loads(base64.b64decode(re.sub(r"[ \t\n\r\f\v]+", "", content), validate=True))
+    if not isinstance(pools, dict):
+        raise ValueError("not a JSON object")
+    out, warnings, seen, folded = [], [], {}, {}
+    for key in ("firstPass", "maintainers"):
+        lst = pools[key]
+        if not isinstance(lst, list) or not all(isinstance(x, str) and x.strip() for x in lst):
+            raise ValueError(f"{key} must be a list of non-empty logins")
+        kept = []
+        for raw in lst:
+            login = raw.strip()
+            if login != raw:
+                warnings.append(f"login {raw!r} in {key} has surrounding whitespace, using {login!r}")
+            if login in seen:  # keep the first, so a login in both pools stays first-pass
+                warnings.append(f"login {login!r} in {key} is already in {seen[login]}, dropped the repeat")
+                continue
+            first = folded.setdefault(login.lower(), (login, key))
+            if first[0] != login:  # matching is exact-case, so keep both spellings
+                warnings.append(f"login {login!r} in {key} differs only in case from {first[0]!r} "
+                                f"in {first[1]}, kept both")
+            seen[login] = key
+            kept.append(login)
+        out.append(kept)
+    return tuple(out), warnings
 
 
 # --- small helpers ----------------------------------------------------------------
@@ -227,10 +243,12 @@ def trusted(comment):
 
 
 def parse_ts(s):
+    """A GitHub timestamp ("2026-12-10T00:00:00Z") as an aware datetime."""
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
 def days(now, ts):
+    """Days from timestamp ts to now, unrounded."""
     return (now - parse_ts(ts)).total_seconds() / 86400
 
 
@@ -243,6 +261,7 @@ def exact_seconds(now, ts):
 
 
 def rnd(x):
+    """x rounded to 0.1 (the ...Days fields of data.json), None stays None."""
     return None if x is None else round(x, 1)
 
 
@@ -574,8 +593,8 @@ def shape(node, fp_pool, mt_pool, now, pools_known=True):
 
 def feedback_times(reviewers, latest):
     """Feedback, the one place it is defined: the times of the human reviewers whose standing GitHub review is a
-    comment or a change request (each one's newest review). Only reviews count: a plain PR comment is not read as
-    feedback (the user's decision of 2026-12-10, stages-brief.md)."""
+    comment or a change request (each one's newest review). Only reviews count: a review without an approval says
+    there is more to do, while a plain PR comment is too vague to read as feedback."""
     return [parse_ts(latest[r["login"]]["submittedAt"]) for r in reviewers
             if r["status"] in ("Commented", "Changes requested") and (latest.get(r["login"]) or {}).get("submittedAt")]
 
@@ -610,7 +629,7 @@ def whose_move(r, draft):
     """
     status, since = r["status"], r["authorActiveDays"]
     if r["reviewed"] and r["requestedNow"] and r["reRequested"]:
-        # Approved, then GitHub asked them again (ruling, round 6). Awaiting
+        # Approved, then GitHub asked them again: the request asks for another look, so it is their move. Awaiting
         # still counts this row as approved (Reviewed = standing approval).
         if draft:
             return "author", "draft"
@@ -657,10 +676,12 @@ def whose_move(r, draft):
 # --- aggregates: summary, people, authors ------------------------------------------
 
 def median(xs):
+    """The median rounded to 0.1, or None for no values."""
     return rnd(statistics.median(xs)) if xs else None
 
 
 def exact_median(xs):
+    """The median, unrounded (the ...Seconds fields), or None for no values."""
     return statistics.median(xs) if xs else None
 
 
@@ -676,6 +697,8 @@ def idle_ranges(idle):
 
 
 def summarize(prs, now):
+    """data.json "summary": the top-level counts of the shaped PRs (shape()); now: the generation time.
+    Which counts overlap and which add up to the open PRs: README.md, Definitions (Overlaps)."""
     ages = [p["ageDays"] for p in prs]
     # By the exact open time: two PRs in the same 0.1-day step must not put the younger one here.
     oldest = min(prs, key=lambda p: parse_ts(p["createdAt"]), default=None)
@@ -800,6 +823,7 @@ def authors(prs, now):
 # --- the site ---------------------------------------------------------------------
 
 def render(template, data):
+    """The template with its one /*__DATA__*/null placeholder replaced by data as JSON; raises unless there is exactly one."""
     if template.count(PLACEHOLDER) != 1:
         raise RuntimeError(f"template must contain exactly one {PLACEHOLDER}")
     # Escaping every "<" keeps a title like "<!--<script>" or "</script>" from
@@ -809,6 +833,8 @@ def render(template, data):
 
 
 def build(token, owner, repo, now):
+    """data.json from GitHub: the pools file (fetch_pools) and every open PR (fetch_prs), shaped and aggregated.
+    "backports" is None here; main() fills it from backports/data.json (read_backports)."""
     pools = fetch_pools(token, owner, repo)
     fp_pool, mt_pool = pools or ([], [])
     prs = [shape(n, set(fp_pool), set(mt_pool), now, pools_known=pools is not None)
@@ -845,6 +871,7 @@ def version_assets(page, versions):
 
 
 def write_assets(out):
+    """Copy the shared assets (ASSETS) into <out>/assets/."""
     os.makedirs(os.path.join(out, "assets"), exist_ok=True)
     for name in ASSETS:
         shutil.copyfile(os.path.join(HERE, name), os.path.join(out, "assets", name))
