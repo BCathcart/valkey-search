@@ -107,6 +107,12 @@ def reviewers_src():
     return read_src("shared.js") + read_src("reviewers.html")
 
 
+def assert_page_says(test, page, text):
+    """Fail test with the missing text, not the whole page, when the page source no longer contains text."""
+    if text not in page:
+        test.fail(f"the page no longer says: {text}")
+
+
 def page_script(template, data, root="../"):
     """A rendered page's scripts in load order, with the shared script it loads put inline."""
     page = g.render(read_src(template), data)

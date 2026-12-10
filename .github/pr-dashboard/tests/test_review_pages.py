@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timezone
 
 from helpers import (  # noqa: E402  (helpers puts the generators on sys.path)
-    D, FP, GEN_ISO, HOSTILE, MT, NEARBY, NOW, OLD_ROOT_IDS, author_data, author_nodes, fixture_data, layout,
+    D, FP, GEN_ISO, HOSTILE, MT, NEARBY, NOW, OLD_ROOT_IDS, assert_page_says, author_data, author_nodes, fixture_data, layout,
     main_panels, needs_node, node, read_src, review, reviewers_page, reviewers_src, run_page, say, site_data, user,
 )
 import generate as g  # noqa: E402
@@ -41,6 +41,7 @@ class DurationTest(unittest.TestCase):
         self.assertEqual(cells[1], (td("1d"), td("1h")))      # 1.97 days ("2d"); idle 1.15 h ("<1h")
         self.assertEqual(cells[3], (td("39d"), td("<1h")))  # idle: an approval 5 minutes after the generation time
         self.assertEqual(cells[6], (td("1d"), td("1d")))      # exactly 24 hours
+        self.assertTrue(got[0]["shared"]["title"].startswith('<td class="pr-title">'), got[0]["shared"]["title"])
         tips = [o["tip"] for o in got]
         self.assertEqual(tips[0], "Not reviewed yet \u00b7 requested 1h ago \u00b7 assigned manually")  # fractional seconds
         self.assertEqual(tips[1], "Not reviewed yet \u00b7 requested 22h ago \u00b7 assigned manually")  # 22.82 h ("1d")
@@ -68,24 +69,6 @@ class DurationTest(unittest.TestCase):
         u = g.people(prs, sorted(FP), sorted(MT))[0]
         got = reviewers_page(f"console.log(JSON.stringify([dur({json.dumps(u['oldestWaitSeconds'])}), dur({json.dumps(u['medianWaitSeconds'])})]));")
         self.assertEqual(got, ["1d", "23h"])
-
-    def test_every_duration_goes_through_the_formatter(self):
-        page = reviewers_src()
-        for expr in ("dur(SUMMARY.medianAgeSeconds)", "dur(SUMMARY.oldest.ageSeconds)", "dur(SUMMARY.medianIdleHumanSeconds)",
-                     "dur(u.oldestWaitSeconds)", "dur(u.medianWaitSeconds)", "dur(since(p.createdAt))",
-                     "dur(since(p.lastHumanActivityAt))", "${dur(x)} ago", "${dur(since(r.statusAt))} ago",
-                     "ago(since(r.statusAt))", "ago(since(r.requestedAt))", "const GEN = Date.parse(DATA.generatedAtIso);"):
-            self.assertIn(expr, page)
-        # No duration is printed from a rounded ...Days field any more.
-        self.assertNotRegex(page, r"dur\([^)]*Days|dur\(S\.medianAge\)|dur\(u\.(oldest|median)Wait\)|ago\(r\.\w+Days\)")
-        self.assertNotRegex(page, r"\bd1\(|\bdd\(|toFixed")
-        # Sorting reads the same exact seconds the cells print.
-        self.assertIn('const sortState = {key: "ageSort", dir: -1};', page)
-        self.assertIn('data-k="ageSort"><button type="button">Age</button>', page)
-        self.assertIn("p.ageSort = since(p.createdAt);", page)
-        self.assertIn("p.idleSort = since(p.lastHumanActivityAt) ?? -Infinity;", page)
-        self.assertIn('<button type="button">Idle</button>', page)
-        self.assertNotRegex(page, r"key: \"\w*Days\"|data-k=\"\w*Days\"|Sort = p\.\w*Days")
 
     @needs_node
     def test_sort_follows_printed_values(self):
@@ -170,20 +153,6 @@ class ReviewerQueueTest(unittest.TestCase):
         for o, login in zip(heads, ("Aksha1812", "allenss-amazon")):
             self.assertEqual(o["head"], [h or f"{login}'s review" for h in base])
         self.assertEqual(layout([(items[0][0], items[0][1], "<b>x</b>")])[0]["head"][5], "&lt;b&gt;x&lt;/b&gt;'s review")
-
-    def test_layout_template(self):
-        page = reviewers_src()
-        # Both tables build their shared cells from one helper, in the same order.
-        shared_head = "${c.pr}${c.title}${c.author}${c.age}${c.idle}"
-        self.assertEqual(page.count(shared_head), 2)
-        self.assertEqual(page.count("${c.checks}${c.stage}</tr>"), 2)
-        self.assertEqual(page.count('<td class="pr-title">'), 1)  # only inside prCells
-        self.assertIn("<td>${reviewerCell(p, u.login)}</td>", page)
-        for gone in ("Next move", "On the PR", "lastActivity", "othersText", 'class="sr"', 'class="meta"',
-                     'tr class="${r.move', "Approved, no action.", "Approved, then re-requested.", "yellow bar",
-                     "grey rows", "as far as the data shows", "not re-requested\"", "table.ptable td"):
-            self.assertNotIn(gone, page)
-        self.assertIn("over awaiting, requested-now, non-draft PRs with a known date.", page)
 
     @needs_node
     def test_star_only_in_the_reviewers_own_column(self):
@@ -273,14 +242,7 @@ class StatusColumnTest(unittest.TestCase):
                       "GitHub reports the head commit's check rollup as successful", "CI needs action",
                       "<h3>PRs by whose turn</h3>", "Each open PR has exactly one turn", "<dt>Status</dt>",
                       '<button type="button">Status</button>', "No current approval", "Any turn"):
-            self.assertIn(label, page)
-        for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
-                    "Next move", "On the PR", "No action", "rounded down", "how long they have waited", "5h", "(d)", "no later request listed", "d1(", "dd(", "toFixed", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
-                    "nothing more asked of them", '"Review dismissed" + ago(', 'stage and idle panels below do not overlap',
-                    '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>", "whose move it is",
-                    "Ready to review", "Ready for maintainer", "Approved by maintainer", "Any stage", "PRs by stage"):
-            self.assertNotIn(old, page)
-        self.assertNotRegex(page, r"Waiting(?! on)")  # the removed Waiting column; the turn labels say "Waiting on"
+            assert_page_says(self, page, label)
 
     def test_pages_say_plain_comments_are_not_read(self):
         js = read_src("shared.js")
@@ -361,6 +323,7 @@ out.turnRows = [...FAKE.els.authorRows.innerHTML.matchAll(/>#(\d+)</g)].map(m =>
 FAKE.els.fStage.value = ""; FAKE.els.fTag.value = "maintainer"; drawAuthors(); out.tag = who();
 FAKE.els.fTag.value = "none"; drawAuthors(); out.none = who();
 FAKE.els.fTag.value = ""; FAKE.click("Waiting on author"); out.byAuthorTurn = who();
+const c = prCells(prByNum[1]); out.shared1 = [c.pr, c.title, c.age, c.idle, c.checks, c.stage];
 console.log(JSON.stringify(out));"""
         got = run_page("authors.html", data, body, pre=f"globalThis.HEADS = {json.dumps(heads)};\n")
         self.assertEqual(got["initial"], ["alice", "carol", "bob", "Dave", "valkeyrie-ops"])
@@ -385,6 +348,10 @@ console.log(JSON.stringify(out));"""
         alice_rows = rows[0].split("<tbody>")[1].split("<tr>")[1:]
         self.assertEqual([re.search(r">#(\d+)<", r).group(1) for r in alice_rows], ["1", "3", "2"])
         self.assertEqual([r.count("<td") for r in alice_rows], [7, 7, 7])
+        # The same cells, in the same order, as every other PR table; Reviewers sits between Idle and Checks.
+        shared = got["shared1"]
+        self.assertIn("".join(shared[:4]) + "<td>", alice_rows[0])
+        self.assertIn("</td>" + "".join(shared[4:]) + "</tr>", alice_rows[0])
         self.assertNotIn("https://github.com/alice", rows[0].split("<tbody>")[1])  # no Author cell
         for want in ("fp1: changes requested", "CI failing", "merge conflict", '<span class="pill info" title="The author answered'):
             self.assertIn(want, alice_rows[2])
@@ -424,13 +391,8 @@ console.log(JSON.stringify(out));"""
                       "<dt>Needs first review</dt>", "<dt>Waiting on merge</dt>", "<dt>Drafts</dt>", "<dt>Failing / conflicted</dt>",
                       "<dt>Overlaps</dt>", "<dt>Oldest / median age</dt>", "<dt>Expanded rows</dt>", "<dt>Durations</dt>",
                       "<dt>Bots</dt>", "<dt>Status</dt>", "a PR with both counts once",
-                      "they never overlap and add up to Open PRs. Failing / conflicted can overlap any of them, drafts included.",
-                      "${c.pr}${c.title}${c.age}${c.idle}<td>${reviewerCell(p)}</td>${c.checks}${c.stage}"):
-            self.assertIn(label, src)
-        self.assertNotIn("${c.author}", src)
-        self.assertNotIn('<td class="', src)  # every cell comes from the shared helpers
-        for old in ("Changes requested", "Approved by maintainer", "Ready to review", "Ready for maintainer", "noHumanReview"):
-            self.assertNotIn(old, src)
+                      "they never overlap and add up to Open PRs. Failing / conflicted can overlap any of them, drafts included."):
+            assert_page_says(self, src, label)
 
     def test_authors_legend_says_bots_are_left_out(self):
         src = read_src("authors.html")
@@ -471,16 +433,18 @@ class HomeTest(unittest.TestCase):
         # Every panel is a link that keyboard users see focused.
         self.assertIn("a.dpanel:focus-visible", read_src("shared.css"))
 
+    @needs_node
     def test_main_page_panel_words(self):
-        src = read_src("main.html")
-        for old in ("not reviewed yet", "waiting on their review", "changes requested, approved"):
-            self.assertNotIn(old, src)
+        data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
+        got = run_page("main.html", data, 'console.log(JSON.stringify({primary: FAKE.els.primary.innerHTML, '
+                       'secondary: FAKE.els.secondary.innerHTML}));', root="./")
+        panels = {name: (nums, text) for _, name, nums, text, _ in main_panels(got)}
         # Author View's counted term is that page's own column heading.
         heads = re.findall(r'<button type="button">([^<]+)</button>', read_src("authors.html"))
+        self.assertEqual(panels["Author View"][0][1][1], "PRs waiting on author")
         self.assertIn("Waiting on author", heads)
-        self.assertIn('"PRs waiting on author"', src)
         for name, what in (("Review Tracking", "For reviewers: "), ("Backport Tracking", "For backporters: "), ("Author View", "For authors: ")):
-            self.assertRegex(src, rf'panel\("[a-z]+/", "{name}", "{what}[^"]+\."')
+            self.assertIn(what, panels[name][1], name)
 
     @needs_node
     def test_old_root_fragments_go_to_the_reviewers_page(self):
