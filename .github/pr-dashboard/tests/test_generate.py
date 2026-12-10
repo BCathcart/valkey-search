@@ -1,5 +1,6 @@
 """Stdlib tests for generate.py: python3 -m unittest discover -s .github/pr-dashboard/tests"""
 
+import functools
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import unittest
 import urllib.error
 from contextlib import redirect_stderr
+from unittest import mock
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -17,6 +19,20 @@ import generate as g  # noqa: E402
 
 NOW = datetime(2026, 12, 10, tzinfo=timezone.utc)
 FP, MT = {"fp1", "fp2"}, {"mt1", "mt2"}
+NODE_MISSING = "node not installed"
+
+
+def needs_node(test):
+    """Skip a test that runs node when node is missing, but fail it on GitHub Actions,
+    so a runner image without node cannot silently drop these tests."""
+    if shutil.which("node"):
+        return test
+    if os.environ.get("GITHUB_ACTIONS"):
+        @functools.wraps(test)
+        def fail(self):
+            self.fail(f"{NODE_MISSING} on GitHub Actions; this test must run there")
+        return fail
+    return unittest.skip(NODE_MISSING)(test)
 
 
 def user(login):
@@ -486,6 +502,53 @@ class PoolsTest(unittest.TestCase):
             self.assertIsNone(out, result)
             self.assertIn("warning: reviewer pools unavailable (unusable content", err)
 
+    def test_invalid_trailing_base64_degrades(self):
+        good = self.content({"firstPass": ["a"], "maintainers": ["b"]})["content"]
+        out, err = self.fetch({"content": good + "!!!"})
+        self.assertIsNone(out)
+        self.assertIn("warning: reviewer pools unavailable (unusable content: Error(", err)
+
+    def test_repeat_inside_a_pool_is_dropped(self):
+        out, err = self.fetch(self.content({"firstPass": ["a", "b", "a"], "maintainers": ["c"]}))
+        self.assertEqual((out, err), ((["a", "b"], ["c"]),
+                                      "warning: reviewer pools: login 'a' in firstPass is already in firstPass, "
+                                      "dropped the repeat\n"))
+
+    def test_repeat_across_pools_stays_first_pass(self):
+        out, err = self.fetch(self.content({"firstPass": ["a", "b"], "maintainers": ["c", "a"]}))
+        self.assertEqual((out, err), ((["a", "b"], ["c"]),
+                                      "warning: reviewer pools: login 'a' in maintainers is already in firstPass, "
+                                      "dropped the repeat\n"))
+
+    def test_case_only_variant_keeps_both(self):
+        out, err = self.fetch(self.content({"firstPass": ["Alice"], "maintainers": ["alice"]}))
+        self.assertEqual((out, err), ((["Alice"], ["alice"]),
+                                      "warning: reviewer pools: login 'alice' in maintainers differs only in case "
+                                      "from 'Alice' in firstPass, kept both\n"))
+
+    def test_padded_login_is_stripped_then_a_repeat(self):
+        out, err = self.fetch(self.content({"firstPass": ["alice", "alice "], "maintainers": [" bob\t"]}))
+        self.assertEqual(out, (["alice"], ["bob"]))
+        self.assertEqual(err.splitlines(), [
+            "warning: reviewer pools: login 'alice ' in firstPass has surrounding whitespace, using 'alice'",
+            "warning: reviewer pools: login 'alice' in firstPass is already in firstPass, dropped the repeat",
+            "warning: reviewer pools: login ' bob\\t' in maintainers has surrounding whitespace, using 'bob'"])
+
+    def test_blank_login_is_unusable(self):
+        for blank in (" ", "\t "):
+            out, err = self.fetch(self.content({"firstPass": ["a", blank], "maintainers": []}))
+            self.assertIsNone(out)
+            self.assertEqual(err, "warning: reviewer pools unavailable (unusable content: ValueError('firstPass must "
+                                  "be a list of non-empty logins')), everyone is shown as not in a pool\n")
+
+    def test_wrapped_base64_is_accepted(self):
+        pools = {"firstPass": [f"reviewer-{i}" for i in range(9)], "maintainers": ["m1", "m2", "m3", "m4"]}
+        flat = self.content(pools)["content"]
+        wrapped = "\n".join(flat[i:i + 60] for i in range(0, len(flat), 60)) + "\n"
+        self.assertGreater(wrapped.count("\n"), 2)
+        out, err = self.fetch({"content": wrapped})
+        self.assertEqual((out, err), ((pools["firstPass"], pools["maintainers"]), ""))
+
     def test_other_failures_fail_the_run(self):
         for exc in (self.http(503), self.http(500), self.http(403), self.http(429),
                     urllib.error.URLError("down"), TimeoutError("slow")):
@@ -672,7 +735,7 @@ class RoundSixTest(unittest.TestCase):
                      events=[(user("fp1"), "2026-11-10T00:00:00Z")])["reviewers"][0]
         self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "review dismissed; GitHub still lists them as requested"))
 
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    @needs_node
     def test_rendered_per_reviewer_cells(self):
         ev = lambda *ts: [(user("fp1"), t) for t in ts]
         AP = self.AP
@@ -835,7 +898,7 @@ class DurationTest(unittest.TestCase):
         js = js_prefix(gen) + pre + _page_js(names) + "\n" + body
         return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
 
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    @needs_node
     def test_nearby_inputs(self):
         got = self.run_js(f"console.log(JSON.stringify({json.dumps([t for t, _ in NEARBY])}.map(t => dur(since(t)))));")
         self.assertEqual(got, [want for _, want in NEARBY])
@@ -843,7 +906,7 @@ class DurationTest(unittest.TestCase):
         got = self.run_js('console.log(JSON.stringify(dur(since("2026-12-09T00:00:00Z"))));', gen="2026-12-11T00:00:00Z")
         self.assertEqual(got, "2d")
 
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    @needs_node
     def test_table_cells_and_tooltips(self):
         d = fixture_data()
         prs = {p["number"]: p for p in d["prs"]}
@@ -868,7 +931,7 @@ class DurationTest(unittest.TestCase):
         for o in got:
             self.assertIsNone(self.DECIMAL.search(json.dumps(o)), o)
 
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    @needs_node
     def test_cards_and_person_summary(self):
         d = fixture_data()
         names = LAYOUT_FNS + ("REVIEW_COL", "personHtml", "cards")
@@ -912,7 +975,7 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
         self.assertIn('<button type="button">Idle</button>', page)
         self.assertNotRegex(page, r"sortKey = \"\w*Days\"|data-k=\"\w*Days\"|Sort = p\.\w*Days")
 
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    @needs_node
     def test_sort_follows_printed_values(self):
         # Pairs in the same 0.1-day step that print different values. In each pair the lower PR number is the
         # one a rounded sort (tie, then PR number) puts first: #1 22.5 h above #2 21.5 h (both 0.9 d) is wrong
@@ -965,6 +1028,27 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
         self.assertEqual(g.summarize(prs[:4], NOW)["oldest"]["number"], 4)
 
 
+class NeedsNodeTest(unittest.TestCase):
+    """needs_node: run with node; without it, fail on GitHub Actions and skip elsewhere."""
+
+    def outcome(self, node, actions):
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+        if actions:
+            env["GITHUB_ACTIONS"] = "true"
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/node" if node else None), \
+                mock.patch.dict(os.environ, env, clear=True):
+            case = type("Probe", (unittest.TestCase,), {"test_it": needs_node(lambda self: None)})("test_it")
+        result = unittest.TestResult()
+        case.run(result)
+        return len(result.failures) + len(result.errors), len(result.skipped), result.testsRun
+
+    def test_switch(self):
+        self.assertEqual(self.outcome(node=True, actions=True), (0, 0, 1))
+        self.assertEqual(self.outcome(node=True, actions=False), (0, 0, 1))
+        self.assertEqual(self.outcome(node=False, actions=True), (1, 0, 1))
+        self.assertEqual(self.outcome(node=False, actions=False), (0, 1, 1))
+
+
 class RenderTest(unittest.TestCase):
     TEMPLATE = "<html><script>const DATA = /*__DATA__*/null;</script></html>"
 
@@ -1001,6 +1085,7 @@ class RenderTest(unittest.TestCase):
                     '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>", "whose move it is"):
             self.assertNotIn(old, page)
 
+    @needs_node
     def test_approved_stage_label(self):
         self.assertEqual(g.STAGES["approved"], "Approved by maintainer")
         with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
@@ -1012,8 +1097,7 @@ class RenderTest(unittest.TestCase):
         # The stage pill in both tables comes from prCells -> stageCell with the generated label.
         js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(("esc", "STAGE_CLASS", "stageCell"))
         js += "\nconsole.log(stageCell({stage: 'approved'}));"
-        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout.strip() \
-            if shutil.which("node") else '<span class="pill ok">Approved by maintainer</span>'
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(out, '<span class="pill ok">Approved by maintainer</span>')
 
     def test_real_template_has_one_placeholder(self):

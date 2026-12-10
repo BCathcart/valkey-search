@@ -141,6 +141,7 @@ def fetch_pools(token, owner, repo):
     Only those two cases degrade (warning, everyone "not in a pool"). Any other
     failure (5xx after retries, 403, 429, network, timeout) raises, so the run
     fails and the last good page stays up instead of publishing wrong pools.
+    A padded or repeated login is repaired with a warning instead.
     """
     try:
         data = request(f"{API}/repos/{owner}/{repo}/contents/.github/reviewer-pools.json", token)
@@ -150,15 +151,32 @@ def fetch_pools(token, owner, repo):
         reason = "file not found (HTTP 404)"
     else:
         try:
-            pools = json.loads(base64.b64decode(data["content"]))
+            # GitHub wraps the base64 at 60 columns; drop ASCII whitespace, then decode strictly.
+            pools = json.loads(base64.b64decode(re.sub(r"[ \t\n\r\f\v]+", "", data["content"]), validate=True))
             if not isinstance(pools, dict):
                 raise ValueError("not a JSON object")
-            out = []
+            out, warnings, seen, folded = [], [], {}, {}
             for key in ("firstPass", "maintainers"):
                 lst = pools[key]
-                if not isinstance(lst, list) or not all(isinstance(x, str) and x for x in lst):
+                if not isinstance(lst, list) or not all(isinstance(x, str) and x.strip() for x in lst):
                     raise ValueError(f"{key} must be a list of non-empty logins")
-                out.append(lst)
+                kept = []
+                for raw in lst:
+                    login = raw.strip()
+                    if login != raw:
+                        warnings.append(f"login {raw!r} in {key} has surrounding whitespace, using {login!r}")
+                    if login in seen:  # keep the first, so a login in both pools stays first-pass
+                        warnings.append(f"login {login!r} in {key} is already in {seen[login]}, dropped the repeat")
+                        continue
+                    first = folded.setdefault(login.lower(), (login, key))
+                    if first[0] != login:  # matching is exact-case, so keep both spellings
+                        warnings.append(f"login {login!r} in {key} differs only in case from {first[0]!r} "
+                                        f"in {first[1]}, kept both")
+                    seen[login] = key
+                    kept.append(login)
+                out.append(kept)
+            for w in warnings:
+                print(f"warning: reviewer pools: {w}", file=sys.stderr)
             return tuple(out)
         except (ValueError, KeyError, TypeError) as e:  # bad base64 or JSON, wrong shape, missing key
             reason = f"unusable content: {e!r}"
