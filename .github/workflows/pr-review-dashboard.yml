@@ -1,7 +1,9 @@
 # PR Review Dashboard
 #
-# Builds a static page of the valkey-io/valkey-search review queue (PR age,
-# author, reviewers, per-person queues) and deploys it to GitHub Pages.
+# Builds a static site about the valkey-io/valkey-search open pull requests
+# (a main page, the reviewers page with per-person queues, shared assets and
+# data.json; layout in .github/pr-dashboard/README.md) and deploys it to
+# GitHub Pages.
 # Data is always read from TARGET_REPO, never from the repo this runs in.
 # Needs Pages set to "GitHub Actions"; see .github/pr-dashboard/README.md.
 
@@ -43,7 +45,7 @@ jobs:
       - name: Test generator
         run: python3 -m unittest discover -s .github/pr-dashboard/tests
 
-      - name: Generate page
+      - name: Generate site
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_REPO: valkey-io/valkey-search

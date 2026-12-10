@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>valkey-search PR dashboards</title>
+<link rel="stylesheet" href="./assets/shared.css">
+</head>
+<body>
+<nav class="site" id="nav" aria-label="Dashboards"></nav>
+<h1>valkey-search PR dashboards</h1>
+<p class="sub" id="sub"></p>
+<p class="stale" id="stale" role="alert" hidden></p>
+
+<div class="links" id="links"></div>
+
+<h2>Open PRs now</h2>
+<div class="cards" id="cards"></div>
+<p class="sub" style="margin:8px 0 0;font-size:12px">Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI).</p>
+
+<footer id="foot"></footer>
+
+<script>
+const DATA = /*__DATA__*/null;
+const ROOT = "./";
+</script>
+<script src="./assets/shared.js"></script>
+<script>
+siteNav("Home");
+freshLine(`Dashboards of the open pull requests in <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>.`);
+// One card per dashboard: what the page answers. Backports carries no number yet.
+const LINKS = [
+  ["reviewers/", "Reviewers", "Who has which PRs waiting on their review, for how long, and every open PR in one table."],
+  ["authors/", "Authors", "How the review of each author's open PRs is going: not reviewed yet, changes requested, approved, failing CI or conflicted."],
+  ["backports/", "Backports", "Backport progress for each release branch."],
+];
+$("links").innerHTML = LINKS.map(([path, name, what]) => `<a href="${href(path)}"><b>${name}</b><span>${what}</span></a>`).join("");
+drawCards();
+$("foot").innerHTML = `Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>.`;
+</script>
+</body>
+</html>

@@ -1,20 +1,36 @@
 # PR review dashboard
 
-A static GitHub Pages view of the open pull requests in
-[valkey-io/valkey-search](https://github.com/valkey-io/valkey-search): PR age,
-author, reviewers, how long each reviewer has been waited on, per-person
-queues, top-level statistics, and a sortable, filterable table of every open
-PR. It is built only from GitHub's pull request data and the reviewer pools
-file; it reads no issue.
+A static GitHub Pages site about the open pull requests in
+[valkey-io/valkey-search](https://github.com/valkey-io/valkey-search). The
+reviewers page shows PR age, author, reviewers, how long each reviewer has
+been waited on, per-person queues, top-level statistics, and a sortable,
+filterable table of every open PR. It is built only from GitHub's pull request
+data and the reviewer pools file; it reads no issue.
+
+## Site layout
+
+`generate.py --out <dir>` fetches the data once and writes:
+
+| Path | Page |
+|---|---|
+| `<dir>/index.html` | Main page: the site title, what the site is and when it was generated, one link card per dashboard (Reviewers, Authors, Backports) with one sentence on what it answers, and the headline cards of the reviewers page. The Backports card carries no number. |
+| `<dir>/reviewers/index.html` | The reviewers page described below. |
+| `<dir>/assets/shared.css`, `<dir>/assets/shared.js` | Styles and helpers every page loads. |
+| `<dir>/data.json` | All of the data, for recounting by script. |
+
+`<dir>/backports/` is linked from every page but is written by a separate generator. Every page embeds the part of the data it shows (the main page only the top-level fields and `summary`), so it works when opened from a local folder (`file://`). All links between pages and to the assets are relative, because the site is served under a path prefix (`/valkey-search/` in a fork). Opened from a local folder, the links name `index.html` (a folder link would show a directory listing there).
+
+Every page starts with the same navigation (Home, Reviewers, Authors, Backports; the current page is in bold and marked `aria-current="page"`) and the same freshness line ("Generated ... (N min ago) from GitHub's pull request data", and a warning when the page is over an hour old).
 
 ## Files
 
-- `generate.py`: fetches the data and writes `index.html` and `data.json` into an output directory. Python 3 standard library only.
-- `index.html`: the page template. The generator replaces the single `/*__DATA__*/null` placeholder with the data and fails if there is not exactly one.
-- `tests/test_generate.py`: standard-library `unittest` tests for reviewer classification, the Reviewed rule, trusted auto-assign comments, the pools fallback, waits, idle and its ranges, last activity, head-commit attribution, the next-move rule, failed-check counts, page labels, truncation and hostile titles.
+- `generate.py`: fetches the data and writes the site (see Site layout) into an output directory. Python 3 standard library only.
+- `main.html`, `reviewers.html`: the page templates (`SITE_PAGES` in `generate.py` lists each one, where it is written and which data it embeds). The generator replaces the single `/*__DATA__*/null` placeholder in each with the data and fails if there is not exactly one.
+- `shared.css`, `shared.js`: what every page shares, copied to `assets/`: the colour variables (light and dark) and all styles; `esc`, `since`, `dur`, the pill and cell helpers (`checksCell`, `stageCell`, `reviewerCell`, `prCells`), the headline cards, table sorting, the navigation and the freshness line. A page defines `DATA` and `ROOT` (its relative path to the site root), loads `shared.js`, then runs its own code.
+- `tests/test_generate.py`: standard-library `unittest` tests for reviewer classification, the Reviewed rule, trusted auto-assign comments, the pools fallback, waits, idle and its ranges, last activity, head-commit attribution, the next-move rule, failed-check counts, page labels, truncation, hostile titles and the site layout.
 - `../workflows/pr-review-dashboard.yml`: runs the tests and the generator on a schedule (minutes 7, 27 and 47 of every hour) and on manual dispatch, then deploys `_site` with `actions/upload-pages-artifact` and `actions/deploy-pages`. A push trigger on `crew/pr-review-dashboard-v2` exists only for the fork trial and must be removed before an upstream PR. The jobs run only in `valkey-io/valkey-search` and `BCathcart/valkey-search`; the fork clause is also trial-only and goes with the push trigger.
 
-The page is served with `data.json` next to it, so the same data can be checked by script.
+The site is served with `data.json` at its root, so the same data can be checked by script.
 
 ## Run locally
 
@@ -23,6 +39,8 @@ python3 -m unittest discover -s .github/pr-dashboard/tests
 GITHUB_TOKEN=$(gh auth token) python3 .github/pr-dashboard/generate.py --out _site
 python3 -m http.server 8000 --bind 127.0.0.1 --directory _site
 ```
+
+Opening `_site/index.html` straight from the folder works too.
 
 Env: `GITHUB_TOKEN` (required; read access to public data is enough),
 and `TARGET_REPO` (default `valkey-io/valkey-search`).
@@ -71,7 +89,7 @@ These definitions are this dashboard's own. They are not kept in step with any o
 
 ### Expanded reviewer rows
 
-Each expanded reviewer's table uses the same columns, cell code and header style as the All open PRs table (one shared row helper, `prCells` in `index.html`), with two per-reviewer columns in the middle:
+Each expanded reviewer's table uses the same columns, cell code and header style as the All open PRs table (one shared row helper, `prCells` in `shared.js`), with two per-reviewer columns in the middle:
 
 `PR | Title | Author | Age | Idle | <login>'s review | Other reviewers | Checks | Stage`
 

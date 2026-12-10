@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.error
 from contextlib import redirect_stderr
@@ -576,9 +577,26 @@ class IndependenceTest(unittest.TestCase):
         self.assertNotIn("1346", src)
 
 
+def read_src(name):
+    with open(os.path.join(g.HERE, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def reviewers_src():
+    """The reviewers page's code: the shared script it loads, then its own template."""
+    return read_src("shared.js") + read_src("reviewers.html")
+
+
+def page_script(template, data, root="../"):
+    """A rendered page's scripts in load order, with the shared script it loads put inline."""
+    page = g.render(read_src(template), data)
+    blocks = re.findall(r'<script(?: src="([^"]+)")?>(.*?)</script>', page, re.S)
+    assert [src for src, _ in blocks] == ["", root + "assets/shared.js", ""], blocks
+    return "\n".join(read_src(os.path.basename(src)) if src else body for src, body in blocks)
+
+
 def _page_js(names):
-    with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
-        page = f.read()
+    page = reviewers_src()
     src = []
     for name in names:
         m = re.search(rf"^(?:const|function) {name}\b.*?(?=^(?:const|function|//|for|\$)|\Z)", page, re.S | re.M)
@@ -636,8 +654,7 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual((r["reviewed"], r["move"], r["moveWhy"]), (True, "author", "draft"))
 
     def test_layout_template(self):
-        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
-            page = f.read()
+        page = reviewers_src()
         # Both tables build their shared cells from one helper, in the same order.
         shared_head = "${c.pr}${c.title}${c.author}${c.age}${c.idle}"
         self.assertEqual(page.count(shared_head), 2)
@@ -957,8 +974,7 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
         self.assertEqual(got, ["1d", "23h"])
 
     def test_every_duration_goes_through_the_formatter(self):
-        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
-            page = f.read()
+        page = reviewers_src()
         for expr in ("dur(S.medianAgeSeconds)", "dur(S.oldest.ageSeconds)", "dur(S.medianIdleHumanSeconds)",
                      "dur(u.oldestWaitSeconds)", "dur(u.medianWaitSeconds)", "dur(since(p.createdAt))",
                      "dur(since(p.lastHumanActivityAt))", "${dur(x)} ago", "${dur(since(r.statusAt))} ago",
@@ -968,12 +984,12 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
         self.assertNotRegex(page, r"dur\([^)]*Days|dur\(S\.medianAge\)|dur\(u\.(oldest|median)Wait\)|ago\(r\.\w+Days\)")
         self.assertNotRegex(page, r"\bd1\(|\bdd\(|toFixed")
         # Sorting reads the same exact seconds the cells print.
-        self.assertIn('let sortKey = "ageSort"', page)
+        self.assertIn('const sortState = {key: "ageSort", dir: -1};', page)
         self.assertIn('data-k="ageSort"><button type="button">Age</button>', page)
         self.assertIn("p.ageSort = since(p.createdAt);", page)
         self.assertIn("p.idleSort = since(p.lastHumanActivityAt) ?? -Infinity;", page)
         self.assertIn('<button type="button">Idle</button>', page)
-        self.assertNotRegex(page, r"sortKey = \"\w*Days\"|data-k=\"\w*Days\"|Sort = p\.\w*Days")
+        self.assertNotRegex(page, r"key: \"\w*Days\"|data-k=\"\w*Days\"|Sort = p\.\w*Days")
 
     @needs_node
     def test_sort_follows_printed_values(self):
@@ -988,11 +1004,9 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
         data = {"repo": "o/r", "poolsMissing": False, "generatedAt": "2026-12-10 00:00 UTC",
                 "generatedAtIso": "2026-12-10T00:00:00Z", "stageLabels": g.STAGES,
                 "summary": g.summarize(prs, NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
-        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
-            template = f.read()
-        heads = re.findall(r'<th( class="num")? data-k="(\w+)"><button type="button">([^<]+)</button>', template)
-        page = g.render(template, data)
-        script = page[page.index("<script>") + len("<script>"):page.rindex("</script>")]
+        heads = re.findall(r'<th( class="num")? data-k="(\w+)"><button type="button">([^<]+)</button>',
+                           read_src("reviewers.html"))
+        script = page_script("reviewers.html", data)
         # A fake DOM with just what the page script touches; header clicks call the page's own handlers.
         js = """globalThis.FAKE = (() => {
   const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}});
@@ -1026,6 +1040,102 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
         self.assertEqual(got["ageDesc"][1:3], [[4, "7d", "7d"], [3, "6d", "6d"]])
         # The oldest card picks by the exact open time too: #4 (169 h), not #3 (167 h), though both round to 7.0 days.
         self.assertEqual(g.summarize(prs[:4], NOW)["oldest"]["number"], 4)
+
+
+def site_data():
+    """fixture_data() with the top-level fields build() adds, as generate.py writes it."""
+    d = fixture_data()
+    d.update({"repo": "o/r", "poolsMissing": False, "generatedAt": "2026-12-10 00:00 UTC",
+              "generatedAtIso": GEN_ISO, "stageLabels": g.STAGES})
+    return d
+
+
+# A fake DOM with just what the page scripts touch: elements by id, the PR table's header cells and tbody.
+FAKE_DOM = """globalThis.FAKE = (() => {
+  const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}});
+  const els = {}, tbody = el();
+  globalThis.document = {getElementById: id => els[id] ??= el(), querySelectorAll: () => [], querySelector: () => tbody};
+  return {els, tbody};
+})();
+"""
+
+
+def run_page(template, data, body, root="../", pre=""):
+    """Run a rendered page's scripts in node on FAKE_DOM, then body; returns what body prints as JSON."""
+    js = FAKE_DOM + pre + page_script(template, data, root) + "\n{\n" + body + "\nprocess.exit(0);\n}"
+    return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+
+
+class SiteTest(unittest.TestCase):
+    """The site layout: main page, reviewers page, shared assets, one data.json, relative links."""
+    PAGES = {"main.html": ("./", "Home"), "reviewers.html": ("../", "Reviewers")}
+
+    def test_write_site_layout(self):
+        data = site_data()
+        with tempfile.TemporaryDirectory() as out:
+            g.write_site(out, data)
+            files = sorted(os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs)
+            self.assertEqual(files, ["assets/shared.css", "assets/shared.js", "data.json", "index.html",
+                                     "reviewers/index.html"])
+            with open(os.path.join(out, "data.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f), json.loads(json.dumps(data)))
+            for name in g.ASSETS:
+                with open(os.path.join(out, "assets", name), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), read_src(name))
+            embedded = {}
+            for _, path, _ in g.SITE_PAGES:
+                with open(os.path.join(out, path), encoding="utf-8") as f:
+                    embedded[path] = json.loads(re.search(r"const DATA = (.*);\nconst ROOT", f.read()).group(1))
+        # The reviewers page carries the same data as before; the main page only what it shows.
+        self.assertEqual(embedded["reviewers/index.html"], json.loads(json.dumps(data)))
+        self.assertEqual(set(embedded["index.html"]), {"repo", "generatedAt", "generatedAtIso", "stageLabels", "summary"})
+
+    def test_pages_load_shared_assets_by_relative_paths(self):
+        for template, (root, label) in self.PAGES.items():
+            src = read_src(template)
+            self.assertIn(f'<link rel="stylesheet" href="{root}assets/shared.css">', src)
+            self.assertIn(f'<script src="{root}assets/shared.js"></script>', src)
+            self.assertIn(f'const ROOT = "{root}";', src)
+            self.assertIn(f'siteNav("{label}");', src)
+            self.assertIn('<nav class="site" id="nav" aria-label="Dashboards"></nav>', src)
+            self.assertNotIn("<style", src)  # every style is in shared.css
+            # No absolute site path: the site is served under a path prefix.
+            for m in re.finditer(r'(?:href|src)="([^"$]*)', src):
+                self.assertFalse(m.group(1).startswith("/"), (template, m.group(0)))
+        # The shared helpers live once, in shared.js.
+        for name in ("const esc", "const since", "const dur", "const prCells", "function checksCell", "function freshness",
+                     "const cards", "function sortable"):
+            self.assertEqual(sum(read_src(t).count(name) for t in self.PAGES), 0, name)
+            self.assertEqual(read_src("shared.js").count(name), 1, name)
+
+    @needs_node
+    def test_nav_marks_the_current_page(self):
+        for template, (root, label) in self.PAGES.items():
+            for proto, idx in (("https:", ""), ("file:", "index.html")):
+                got = run_page(template, site_data(), 'console.log(JSON.stringify(FAKE.els.nav.innerHTML));',
+                               root=root, pre=f'globalThis.location = {{protocol: "{proto}"}};\n')
+                links = re.findall(r'<a href="([^"]*)"( aria-current="page")?>([^<]*)</a>', got)
+                self.assertEqual([(h, n) for h, _, n in links],
+                                 [(root + p + idx, n) for p, n in (("", "Home"), ("reviewers/", "Reviewers"),
+                                                                   ("authors/", "Authors"), ("backports/", "Backports"))])
+                self.assertEqual([n for _, cur, n in links if cur], [label])
+
+    @needs_node
+    def test_main_page(self):
+        data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
+        got = run_page("main.html", data, 'console.log(JSON.stringify({links: FAKE.els.links.innerHTML, '
+                       'cards: FAKE.els.cards.innerHTML, sub: FAKE.els.sub.innerHTML, foot: FAKE.els.foot.innerHTML}));',
+                       root="./")
+        links = re.findall(r'<a href="([^"]*)"><b>([^<]*)</b><span>([^<]*)</span></a>', got["links"])
+        self.assertEqual([(h, n) for h, n, _ in links], [("./reviewers/", "Reviewers"), ("./authors/", "Authors"),
+                                                         ("./backports/", "Backports")])
+        self.assertNotRegex(links[2][2], r"\d")  # Backports carries no number yet
+        # The same cards row as the reviewers page.
+        rev = run_page("reviewers.html", site_data(), 'console.log(JSON.stringify(FAKE.els.cards.innerHTML));')
+        self.assertEqual(got["cards"], rev)
+        self.assertEqual(got["cards"].count('class="card"'), 10)
+        self.assertIn("Generated 2026-12-10 00:00 UTC", got["sub"])
+        self.assertIn('<a href="./data.json">data.json</a>', got["foot"])
 
 
 class NeedsNodeTest(unittest.TestCase):
@@ -1067,8 +1177,7 @@ class RenderTest(unittest.TestCase):
                 g.render(t, {})
 
     def test_template_labels(self):
-        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
-            page = f.read()
+        page = reviewers_src()
         for label in ("CI passing", "CI failing", "CI running", "no CI", "merge conflict", "merge check pending",
                       "Not reviewed yet", "What do these columns mean?", "assigned manually", "not after their latest review",
                       "unsuccessful checks", ", re-requested", "not requested now", "requested, date unknown",
@@ -1088,8 +1197,7 @@ class RenderTest(unittest.TestCase):
     @needs_node
     def test_approved_stage_label(self):
         self.assertEqual(g.STAGES["approved"], "Approved by maintainer")
-        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
-            page = f.read()
+        page = reviewers_src()
         self.assertIn('[S.stages.approved, "approved by maintainer"]', page)  # the card
         self.assertIn("${esc(L[p.stage])}", page)  # the stage pill reads the label from stageLabels
         self.assertIn("Approved by maintainer (a maintainer-pool reviewer", page)
@@ -1101,8 +1209,8 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(out, '<span class="pill ok">Approved by maintainer</span>')
 
     def test_real_template_has_one_placeholder(self):
-        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
-            self.assertEqual(f.read().count(g.PLACEHOLDER), 1)
+        for template, _, _ in g.SITE_PAGES:
+            self.assertEqual(read_src(template).count(g.PLACEHOLDER), 1, template)
 
 
 if __name__ == "__main__":

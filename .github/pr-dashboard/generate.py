@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Build the PR review-queue dashboard (one static HTML page plus data.json).
+"""Build the PR dashboard site (static HTML pages plus data.json).
 
 Reads open PRs and the reviewer pools (.github/reviewer-pools.json) from the
-upstream repo and writes <out>/index.html and <out>/data.json. It reads no
+upstream repo once and writes the site into <out>: index.html (main page),
+reviewers/index.html, assets/ (shared CSS and JS) and data.json. It reads no
 issue. Definitions are this dashboard's own; see README.md.
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
@@ -14,6 +15,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -24,6 +26,14 @@ from datetime import datetime, timezone
 API = "https://api.github.com"
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLACEHOLDER = "/*__DATA__*/null"
+# Pages of the site: (template, output path under <out>, the data.json keys the page embeds).
+SITE_PAGES = (
+    ("main.html", "index.html", ("repo", "generatedAt", "generatedAtIso", "stageLabels", "summary")),
+    ("reviewers.html", "reviewers/index.html",
+     ("repo", "poolsMissing", "generatedAt", "generatedAtIso", "stageLabels", "summary", "people", "prs")),
+)
+# Loaded by every page from <out>/assets/.
+ASSETS = ("shared.css", "shared.js")
 
 # Nested connection sizes. A PR past one of these is flagged as truncated.
 # Reviews use last:100 (newest kept), not latestReviews: latestReviews drops a
@@ -582,6 +592,21 @@ def build(token, owner, repo, now):
     }
 
 
+def write_site(out, data):
+    """Write every page, the shared assets and data.json into out. All pages come from the same data."""
+    for template, path, keys in SITE_PAGES:
+        with open(os.path.join(HERE, template), encoding="utf-8") as f:
+            page = render(f.read(), {k: data[k] for k in keys})
+        os.makedirs(os.path.dirname(os.path.join(out, path)), exist_ok=True)
+        with open(os.path.join(out, path), "w", encoding="utf-8") as f:
+            f.write(page)
+    os.makedirs(os.path.join(out, "assets"), exist_ok=True)
+    for name in ASSETS:
+        shutil.copyfile(os.path.join(HERE, name), os.path.join(out, "assets", name))
+    with open(os.path.join(out, "data.json"), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="_site", help="output directory")
@@ -592,13 +617,7 @@ def main():
     owner, repo = os.environ.get("TARGET_REPO", "valkey-io/valkey-search").split("/")
 
     data = build(token, owner, repo, datetime.now(timezone.utc))
-    with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
-        page = render(f.read(), data)
-    os.makedirs(args.out, exist_ok=True)
-    with open(os.path.join(args.out, "index.html"), "w", encoding="utf-8") as f:
-        f.write(page)
-    with open(os.path.join(args.out, "data.json"), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
+    write_site(args.out, data)
     s = data["summary"]
     print(f"{s['open']} open PRs, {len(data['people'])} people, median age {s['medianAge']}d -> {args.out}/")
 
