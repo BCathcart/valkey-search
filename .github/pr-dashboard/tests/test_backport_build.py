@@ -82,8 +82,9 @@ class BuildTest(unittest.TestCase):
         with warnings_printed() as warned:
             d = bp.build(raw, NOW, fetch=fake_fetch)
         self.assertTrue(any("at most 1000" in w["problem"] for w in d["eligibilityWarnings"]))
-        self.assertEqual(len(warned), 1)
-        self.assertIn("the search for merged PRs found 1001 but returns at most 1000", warned[0])
+        # The warning is about the search, not a PR: no "PR #None".
+        self.assertEqual(warned, ["warning: the search for merged PRs found 1001 but returns at most 1000, "
+                                  "so some PRs' comments were not read"])
 
     def test_closed_only_caveat_does_not_expire(self):
         raw = raw_fixture()

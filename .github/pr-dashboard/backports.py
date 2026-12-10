@@ -626,7 +626,9 @@ def read_suggestions(raw):
         warnings.append({"number": None, "url": None, "problem":
                          f"the search for merged PRs found {raw['eligibilityCount']} but returns at most {SEARCH_CAP}, so some PRs' comments were not read"})
     for w in warnings:
-        print(f"warning: PR #{w['number']}: {w['problem']}", file=sys.stderr)
+        # The search-cap warning is about no PR in particular (number None), as on the page.
+        about = f"PR #{w['number']}: " if w["number"] else ""
+        print(f"warning: {about}{w['problem']}", file=sys.stderr)
     return read, suggested, warnings
 
 

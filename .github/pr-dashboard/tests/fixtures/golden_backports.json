@@ -1648,7 +1648,7 @@
    }
   },
   "warnings": [
-   "warning: PR #None: the search for merged PRs found 1001 but returns at most 1000, so some PRs' comments were not read"
+   "warning: the search for merged PRs found 1001 but returns at most 1000, so some PRs' comments were not read"
   ]
  }
 }
