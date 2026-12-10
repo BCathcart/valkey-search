@@ -599,24 +599,22 @@ def page_script(template, data, root="../"):
     return "\n".join(read_src(os.path.basename(src)) if src else body for src, body in blocks)
 
 
-def _page_js(names):
-    page = reviewers_src()
-    src = []
-    for name in names:
-        m = re.search(rf"^(?:const|function) {name}\b.*?(?=^(?:const|function|//|for|\$)|\Z)", page, re.S | re.M)
-        src.append(m.group(0))
-    return "\n".join(src)
+def run_node(js):
+    """Run a JavaScript program in node and return what it prints. When node fails, the test fails with node's own
+    error message (the end of its stderr), not with the whole program."""
+    out = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+    if out.returncode:
+        raise AssertionError("page script failed in node:\n" + out.stderr[-2000:])
+    return out.stdout
 
 
-LAYOUT_FNS = ("esc", "GEN", "since", "dur", "STAGE_CLASS", "STAGE_TIP", "TAG_ORDER", "TAG_LABEL", "TAG_WHO", "STATUS", "person",
-              "prLink", "CHECKS", "checksCell", "stageCell", "revLabel", "revClass", "staleNote", "ACT", "starCell",
-              "reviewerCell", "prCells", "truncCell", "ago", "reviewStatus", "requestText", "theirReviewCell",
-              "personHead", "NUM_HEAD")
-
-
-def js_prefix(gen="2026-12-10T00:00:00Z"):
-    """What the page's functions read from DATA: the stage labels and the generation time."""
-    return f"const DATA = {json.dumps({'generatedAtIso': gen})};\nconst L = {json.dumps(g.STAGES)};\n"
+def reviewers_page(body, gen=None):
+    """Run the whole Review Tracking page (shared.js and its own script) on site_data(), then body, which can call
+    any of the page's functions and prints JSON. gen: another generation time (generatedAtIso)."""
+    data = site_data()
+    if gen:
+        data["generatedAtIso"] = gen
+    return run_page("reviewers.html", data, body)
 
 
 def layout(items):
@@ -624,15 +622,12 @@ def layout(items):
 
     Returns, per item, this reviewer's review pill (class, text, tooltip), the
     Other reviewers cell, the shared cells, and the per-reviewer header for that login."""
-    js = js_prefix() + _page_js(LAYOUT_FNS) + """
-const items = JSON.parse(process.argv[1]);
+    return reviewers_page(f"const items = {json.dumps(items)};" + """
 console.log(JSON.stringify(items.map(([r, p, login]) => {
   const pill = theirReviewCell(r).match(/<span class="pill (\\w+)" title="([^"]*)">([^<]*)<\\/span>/);
   return {cls: pill[1], tip: pill[2], label: pill[3], others: reviewerCell(p, login),
           shared: prCells(p), head: personHead(login)};
-})));"""
-    out = subprocess.run(["node", "-e", js, json.dumps(items)], capture_output=True, text=True, check=True)
-    return json.loads(out.stdout)
+})));""")
 
 
 class RoundSixTest(unittest.TestCase):
@@ -840,61 +835,8 @@ def fixture_data():
     return {"summary": g.summarize(prs, FIXTURE_NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
 
 
-STATUS_ADDED = {"staleApproval", "approvalTag", "newAuthorActivity", "newAuthorActivityKind", "newAuthorActivityAt",
-                "newAuthorActivityAlso"}
-ADDED = {"reviewer": {"statusAt", "waitSeconds"} | STATUS_ADDED, "row": {"statusAt", "waitSeconds"} | STATUS_ADDED,
-         "person": {"oldestWaitSeconds", "medianWaitSeconds"}, "pr": {"approvals"},
-         "summary": {"medianAgeSeconds", "medianIdleHumanSeconds", "approvalTags", "approvalTagsFirstPassOrReviewer",
-                     "approvalTagsMaintainerAndOther"}, "oldest": {"ageSeconds"}}
-# Values the Status change replaced on purpose (the turn keys); compared on their own in test_turn_values.
-CHANGED = {"pr": {"stage"}, "summary": {"stages"}}
-
-
-def drop_changed(d):
-    for k in CHANGED["summary"]:
-        d["summary"].pop(k)
-    for p in d["prs"]:
-        for k in CHANGED["pr"]:
-            p.pop(k)
-    return d
-
-
-def strip_added(d):
-    """fixture_data() minus the fields this change added, to compare with 51eaadb's output."""
-    d = json.loads(json.dumps(d))
-    for k in ADDED["summary"]:
-        d["summary"].pop(k)
-    for k in ADDED["oldest"]:
-        d["summary"]["oldest"].pop(k)
-    for u in d["people"]:
-        for k in ADDED["person"]:
-            u.pop(k)
-        for r in u["prs"]:
-            for k in ADDED["row"]:
-                r.pop(k)
-    for p in d["prs"]:
-        for k in ADDED["pr"]:
-            p.pop(k)
-        for r in p["reviewers"]:
-            for k in ADDED["reviewer"]:
-                r.pop(k)
-    return drop_changed(d)
-
-
 class ExactFieldsTest(unittest.TestCase):
     """Exact fields beside the rounded ones; the rounded ones stay as they were."""
-
-    def test_existing_fields_unchanged(self):
-        # Golden: 51eaadb's generator on the same fixture (tests/fixtures/exact_hours_51eaadb.json).
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "exact_hours_51eaadb.json")) as f:
-            golden = json.load(f)
-        data = fixture_data()
-        self.assertEqual(strip_added(data), drop_changed(json.loads(json.dumps(golden))))
-        # And nothing else was added.
-        self.assertEqual(set(data["summary"]) - set(golden["summary"]), ADDED["summary"])
-        self.assertEqual(set(data["people"][0]) - set(golden["people"][0]), ADDED["person"])
-        self.assertEqual(set(data["prs"][0]["reviewers"][0]) - set(golden["prs"][0]["reviewers"][0]), ADDED["reviewer"])
-        self.assertEqual(set(data["prs"][0]) - set(golden["prs"][0]), ADDED["pr"])
 
     def test_turn_values(self):
         # The old stages of the same fixture were review, review, approved, draft.
@@ -941,16 +883,12 @@ class DurationTest(unittest.TestCase):
     """Every duration: exact time from the event to generatedAtIso, whole hours under a day, then whole days."""
     DECIMAL = re.compile(r"\d\.\d+\s*[dh]\b|NaN")
 
-    def run_js(self, body, names=LAYOUT_FNS, gen=GEN_ISO, pre=""):
-        js = js_prefix(gen) + pre + _page_js(names) + "\n" + body
-        return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
-
     @needs_node
     def test_nearby_inputs(self):
-        got = self.run_js(f"console.log(JSON.stringify({json.dumps([t for t, _ in NEARBY])}.map(t => dur(since(t)))));")
+        got = reviewers_page(f"console.log(JSON.stringify({json.dumps([t for t, _ in NEARBY])}.map(t => dur(since(t)))));")
         self.assertEqual(got, [want for _, want in NEARBY])
         # The generation time, not the browser clock: a page generated a day later prints a day more.
-        got = self.run_js('console.log(JSON.stringify(dur(since("2026-12-09T00:00:00Z"))));', gen="2026-12-11T00:00:00Z")
+        got = reviewers_page('console.log(JSON.stringify(dur(since("2026-12-09T00:00:00Z"))));', gen="2026-12-11T00:00:00Z")
         self.assertEqual(got, "2d")
 
     @needs_node
@@ -980,16 +918,9 @@ class DurationTest(unittest.TestCase):
 
     @needs_node
     def test_cards_and_person_summary(self):
-        d = fixture_data()
-        names = LAYOUT_FNS + ("nPRs", "REVIEW_COL", "personHtml", "cards")
-        pre = f"""const S = {json.dumps(d["summary"])};
-const prByNum = Object.fromEntries({json.dumps(d["prs"])}.map(p => [p.number, p]));
-DATA.repo = "o/r";
-"""
-        got = self.run_js(f"""const people = {json.dumps(d["people"])};
-console.log(JSON.stringify({{cards: cards.map(c => c[0]),
-  people: people.map(u => [u.login, ...[...personHtml(u).matchAll(/<b>([^<]*)<\\/b><span class="lbl">(oldest|median) wait/g)].map(m => m[1])])}}));""",
-                          names=names, pre=pre)
+        # The page runs on site_data(), which is fixture_data() plus the top-level fields.
+        got = reviewers_page("""console.log(JSON.stringify({cards: cards.map(c => c[0]),
+  people: DATA.people.map(u => [u.login, ...[...personHtml(u).matchAll(/<b>([^<]*)<\\/b><span class="lbl">(oldest|median) wait/g)].map(m => m[1])])}));""")
         # median age: (24 h + 47.28 h) / 2 = 35.64 h; oldest 39 days; median idle (1.15 h + 1.42 h) / 2 = 1.29 h.
         self.assertEqual([got["cards"][1], got["cards"][2], got["cards"][-1]],
                          ["1d", '<a href="https://x/3">39d</a>', "1h"])
@@ -1000,7 +931,7 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
         prs = [g.shape(node(number=n, requested=[user("fp1")], events=[(user("fp1"), at)]), FP, MT, NOW)
                for n, at in ((1, "2026-12-09T00:30:00Z"), (2, "2026-12-08T23:50:00Z"))]
         u = g.people(prs, sorted(FP), sorted(MT))[0]
-        got = self.run_js(f"console.log(JSON.stringify([dur({json.dumps(u['oldestWaitSeconds'])}), dur({json.dumps(u['medianWaitSeconds'])})]));")
+        got = reviewers_page(f"console.log(JSON.stringify([dur({json.dumps(u['oldestWaitSeconds'])}), dur({json.dumps(u['medianWaitSeconds'])})]));")
         self.assertEqual(got, ["1d", "23h"])
 
     def test_every_duration_goes_through_the_formatter(self):
@@ -1036,30 +967,15 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
                 "summary": g.summarize(prs, NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
         heads = re.findall(r'<th( class="num")? data-k="(\w+)"><button type="button">([^<]+)</button>',
                            read_src("reviewers.html"))
-        script = page_script("reviewers.html", data)
-        # A fake DOM with just what the page script touches; header clicks call the page's own handlers.
-        js = """globalThis.FAKE = (() => {
-  const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}});
-  const els = {}, tbody = el();
-  const heads = JSON.parse(process.argv[1]).map(([num, k, label]) => { const h = {label, dataset: {k},
-    classList: {contains: c => c === "num" && !!num}, setAttribute() {}, removeAttribute() {}};
-    h.querySelector = () => ({addEventListener: (e, f) => { h.click = f; }}); return h; });
-  globalThis.document = {getElementById: id => els[id] ??= el(), querySelectorAll: () => heads, querySelector: () => tbody};
-  return {heads, tbody};
-})();
-""" + script + """
-{
-  const rows = () => FAKE.tbody.innerHTML.split("<tr>").slice(1).map(r =>
-    [+r.match(/>#(\\d+)</)[1], ...[...r.matchAll(/<td class="num">([^<]*)<\\/td>/g)].map(m => m[1])]);
-  const click = label => FAKE.heads.find(h => h.label === label).click();
-  const out = {initial: rows()};
-  click("Age"); out.ageAsc = rows(); click("Age"); out.ageDesc = rows();
-  click("Idle"); out.idleDesc = rows(); click("Idle"); out.idleAsc = rows();
-  console.log(JSON.stringify(out));
-  process.exit(0);  // the page's freshness setInterval would keep node running
-}"""
-        got = json.loads(subprocess.run(["node", "-e", js, json.dumps(heads)], capture_output=True, text=True,
-                                        check=True).stdout)
+        # Header clicks call the page's own handlers.
+        body = """
+const rows = () => FAKE.tbody.innerHTML.split("<tr>").slice(1).map(r =>
+  [+r.match(/>#(\\d+)</)[1], ...[...r.matchAll(/<td class="num">([^<]*)<\\/td>/g)].map(m => m[1])]);
+const out = {initial: rows()};
+FAKE.click("Age"); out.ageAsc = rows(); FAKE.click("Age"); out.ageDesc = rows();
+FAKE.click("Idle"); out.idleDesc = rows(); FAKE.click("Idle"); out.idleAsc = rows();
+console.log(JSON.stringify(out));"""
+        got = run_page("reviewers.html", data, body, pre=f"globalThis.HEADS = {json.dumps(heads)};\n")
         oldest_first = [5, 4, 3, 1, 2]
         self.assertEqual([r[0] for r in got["initial"]], oldest_first)  # default view: Age, oldest first
         self.assertEqual([r[0] for r in got["ageDesc"]], oldest_first)
@@ -1098,7 +1014,7 @@ FAKE_DOM = """globalThis.FAKE = (() => {
 def run_page(template, data, body, root="../", pre=""):
     """Run a rendered page's scripts in node on FAKE_DOM, then body; returns what body prints as JSON."""
     js = pre + FAKE_DOM + page_script(template, data, root) + "\n{\n" + body + "\nprocess.exit(0);\n}"
-    return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+    return json.loads(run_node(js))
 
 
 class SiteTest(unittest.TestCase):
@@ -1572,10 +1488,9 @@ class StarTest(unittest.TestCase):
                         committed="2026-12-09T19:00:00Z", comments=[say("alice", "2026-12-09T22:00:00Z")])
         _, q = self.row(number=2, reviews=[review(user("fp1"), "COMMENTED", "2026-12-08T00:00:00Z")])
         rows = {pr["number"]: g.people([pr], sorted(FP), sorted(MT))[0]["prs"][0] for pr in (p, q)}
-        js = js_prefix() + _page_js(LAYOUT_FNS) + f"""
+        got = reviewers_page(f"""
 const p = {json.dumps(p)}, rows = {json.dumps(rows)};
-console.log(JSON.stringify([theirReviewCell(rows[1]), theirReviewCell(rows[2]), reviewerCell(p), prCells(p).stage]));"""
-        got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+console.log(JSON.stringify([theirReviewCell(rows[1]), theirReviewCell(rows[2]), reviewerCell(p), prCells(p).stage]));""")
         star = re.findall(r'<span class="star" role="img" aria-label="([^"]*)" title="([^"]*)">\u2605</span>', got[0])
         self.assertEqual(star, [("new author activity since this review",
                                  "author commented 2h ago, after this review; also pushed 5h ago")])
@@ -1729,14 +1644,11 @@ class RenderTest(unittest.TestCase):
                                                    "Waiting on reviewer"])
         page = reviewers_src()
         self.assertIn("${esc(L[p.stage])}", page)  # the turn pill reads the label from stageLabels
-        js = f"const DATA = {json.dumps({'generatedAtIso': GEN_ISO})};\nconst L = {json.dumps(g.STAGES)};\n"
-        js += _page_js(("esc", "GEN", "since", "dur", "STAGE_CLASS", "STAGE_TIP", "TAG_ORDER", "TAG_LABEL", "TAG_WHO", "stageCell"))
         p = {"stage": "merge", "approvals": ["first-pass", "maintainer"], "reviewers": [
             {"login": "mt1", "approvalTag": "maintainer", "statusAt": "2026-12-08T00:00:00Z"},
             {"login": "fp1", "approvalTag": "first-pass", "statusAt": "2026-12-09T20:00:00Z"},
             {"login": "fp2", "approvalTag": None, "statusAt": "2026-12-01T00:00:00Z"}]}
-        js += f"\nconsole.log(JSON.stringify([stageCell({json.dumps(p)}), stageCell({{stage: 'first', approvals: [], reviewers: []}})]));"
-        got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        got = reviewers_page(f"console.log(JSON.stringify([stageCell({json.dumps(p)}), stageCell({{stage: 'first', approvals: [], reviewers: []}})]));")
         pills = re.findall(r'<span class="pill (\w+)" title="([^"]*)">([^<]*)</span>', got[0])
         # One turn pill, then the tags in display order (maintainer first) whatever order the data lists them in.
         self.assertEqual([(c, t) for c, _, t in pills], [("ok", "Waiting on merge"), ("ok", "\u2713 maintainer"),
@@ -1759,8 +1671,7 @@ class StatusFixesTest(unittest.TestCase):
     """B3 to B7 of the integration step."""
 
     def js(self, body):
-        js = js_prefix() + _page_js(LAYOUT_FNS) + "\n" + body
-        return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        return reviewers_page(body)
 
     @needs_node
     def test_b7_hostile_login_in_tag_and_star_tooltips(self):

@@ -235,7 +235,7 @@ def is_bot_author(author):
 ELIGIBILITY_PHRASE = "eligible for backport"
 
 
-def suggestions(prs, releases=tuple(BOARDS)):
+def suggestions(prs, releases=None):
     """({source PR number: set of releases}, [problems]) from PR nodes with their last comments.
 
     Only comments by the bot that carry the marker count. A PR with two such
@@ -247,6 +247,7 @@ def suggestions(prs, releases=tuple(BOARDS)):
     comments read already name every release in releases. Sweep PRs (base
     agent/backport/sweep/...) are not source PRs and are skipped.
     """
+    releases = tuple(BOARDS) if releases is None else releases
     out, problems = {}, []
     for pr in prs:
         if (pr.get("baseRefName") or "").startswith(SWEEP_HEAD):

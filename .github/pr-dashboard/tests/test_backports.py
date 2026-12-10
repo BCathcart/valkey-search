@@ -9,11 +9,25 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import backports as bp  # noqa: E402
 import generate  # noqa: E402
 from test_generate import main_panels, needs_node, read_src, run_page, site_data  # noqa: E402
+
+# The release boards these tests are written for. backports.BOARDS is replaced by this while they run, so adding or
+# removing a release in BOARDS does not change what the fixtures mean.
+TEST_BOARDS = {"1.0": 36, "1.1": 34, "1.2": 58, "1.3": 69}
+_boards = mock.patch.dict(bp.BOARDS, TEST_BOARDS, clear=True)
+
+
+def setUpModule():
+    _boards.start()
+
+
+def tearDownModule():
+    _boards.stop()
 
 
 def page_run(data, body):
@@ -294,7 +308,7 @@ def raw_fixture(board_error=None, board_items=None, eligibility=()):
          "pr": src(5, state="CLOSED", mergedAt=None, url="javascript:alert(1)")},
         {"number": 7, "status": "Done", "statusAt": "2026-12-09T00:00:00Z", "pr": src(7)}]
     # Every configured board, as fetch_raw reads them: only 1.3 has cards.
-    board = {rel: {"project": num, "title": "b", "url": f"https://x/b{num}", "items": []} for rel, num in bp.BOARDS.items()}
+    board = {rel: {"project": num, "title": "b", "url": f"https://x/b{num}", "items": []} for rel, num in TEST_BOARDS.items()}
     board["1.3"] = {"project": 69, "title": "b", "url": "https://x/b", "items": items}
     return {"repo": "o/r", "sweeps": sweeps, "reverts": [], "eligibility": list(eligibility),
             "boards": {} if board_error else board, "boardError": board_error}
@@ -531,7 +545,7 @@ class Fixes(unittest.TestCase):
     def test_a1_older_tracked_pr_gets_its_comments_read(self):
         # #30 was merged before the window and has a marked card on 1.3; its comment suggests 1.2 as well.
         # #31 is older, has only a Done card, so nothing tracks it and its comments are not read.
-        boards = {n: {"options": ["Todo", "To be backported", "Done"], "items": []} for n in bp.BOARDS.values()}
+        boards = {n: {"options": ["Todo", "To be backported", "Done"], "items": []} for n in TEST_BOARDS.values()}
         boards[69]["items"] = [card(30, "To be backported"), card(31, "Done")]
         api = FakeApi([], {30: comments_node(30, ELIG.format("`1.3` and `1.2`")),
                            31: comments_node(31, ELIG.format("`1.3`"))}, boards)
