@@ -707,7 +707,7 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual(layout([(items[0][0], items[0][1], "<b>x</b>")])[0]["head"][5], "&lt;b&gt;x&lt;/b&gt;'s review")
 
 class DurationTest(unittest.TestCase):
-    """One formatter for every duration: whole hours under a day, then whole days, rounded down."""
+    """One formatter for every duration: whole hours under a day, then whole days (Math.floor)."""
     DECIMAL = re.compile(r"\d\.\d+\s*[dh]\b")
 
     def run_js(self, body):
@@ -773,13 +773,14 @@ class RenderTest(unittest.TestCase):
                       "Not reviewed yet", "What do these columns mean?", "assigned manually", "not after their latest review",
                       "unsuccessful checks", ", re-requested", "not requested now", "requested, date unknown",
                       "&lt;login&gt;'s review", "<dt>Durations</dt>", "<dt>Other reviewers</dt>",
-                      '<dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is shown in whole hours under a day ("5h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>',
+                      '<dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is shown in whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>',
+                      "plus their own review and the other reviewers. Hover the review pill for dates.",
                       "over awaiting, requested-now, non-draft PRs with a known date.",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action",
                       "Within each panel, categories do not overlap: every PR is in one stage and one idle range."):
             self.assertIn(label, page)
         for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
-                    "Next move", "On the PR", "No action", "rounded down", "Waiting", "(d)", "no later request listed", "d1(", "dd(", "toFixed", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
+                    "Next move", "On the PR", "No action", "rounded down", "how long they have waited", "5h", "Waiting", "(d)", "no later request listed", "d1(", "dd(", "toFixed", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
                     "nothing more asked of them", '"Review dismissed" + ago(', 'stage and idle panels below do not overlap',
                     '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>", "whose move it is"):
             self.assertNotIn(old, page)

@@ -55,7 +55,7 @@
           border: 1px solid currentColor; white-space: nowrap; margin: 1px 2px 1px 0; }
   .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
   .info { color: var(--info); } .mute { color: var(--muted); }
-  .pr-title { min-width: 180px; max-width: 520px; overflow-wrap: anywhere; }
+  .pr-title { min-width: 150px; max-width: 520px; overflow-wrap: anywhere; }
   th.wrap-head { white-space: normal; }
   .people-head, details.person > summary { display: grid; gap: 8px; align-items: center;
      grid-template-columns: minmax(130px, 1.4fr) repeat(7, minmax(60px, 1fr)); }
@@ -111,7 +111,7 @@
 </div>
 
 <h2>Reviewer queues</h2>
-<p class="sub">One row per human reviewer (AI reviewers are excluded). Expand a person to see their PRs in the same columns as All open PRs, plus their own review, how long they have waited and the other reviewers.</p>
+<p class="sub">One row per human reviewer (AI reviewers are excluded). Expand a person to see their PRs in the same columns as All open PRs, plus their own review and the other reviewers. Hover the review pill for dates.</p>
 <p class="sub warn" id="poolsNote" hidden>The reviewer pools file (<code>.github/reviewer-pools.json</code>) could not be read, so everyone is listed under "Not in a pool".</p>
 <details class="legend"><summary>What do these columns mean?</summary><dl>
   <dt>Awaiting</dt><dd>PRs on this person's queue that they have not approved. An approver who is re-requested is not counted as awaiting; their "&lt;login&gt;'s review" pill reads "approved, re-requested".</dd>
@@ -120,7 +120,7 @@
   <dt>Auto / manual</dt><dd>Auto: named by the reviewer auto-assign comment. Manual: requested or reviewing some other way.</dd>
   <dt>Failing / conflicted</dt><dd>Awaiting PRs whose CI is failing or that have a merge conflict.</dd>
   <dt>Expanded rows</dt><dd>The same columns as All open PRs (PR, Title, Author, Age, Idle, Checks, Stage), plus &lt;login&gt;'s review (named after the reviewer, for example "Aksha1812's review") and Other reviewers.</dd>
-  <dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is shown in whole hours under a day ("5h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>
+  <dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is shown in whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>
   <dt>&lt;login&gt;'s review</dt><dd>The column named after the reviewer. One pill for this person's standing review: not reviewed, commented, changes requested, approved or dismissed, with ", re-requested" added when GitHub lists them as requested now and that request (or their auto-assign comment, when no request event was read) is later than their latest review. Hover it for the time of that review (for a dismissed review, when it was submitted), when they were requested, and whether they were auto-assigned or assigned manually.</dd>
   <dt>Other reviewers</dt><dd>Every other reviewer on the PR, shown as in the Reviewers column of All open PRs; "none" when there is no other.</dd>
   <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved by maintainer (a maintainer-pool reviewer's standing review is an approval and no pool reviewer requested changes).</dd>
