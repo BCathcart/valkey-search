@@ -417,9 +417,7 @@ def shape(node, fp_pool, mt_pool, now, pools_known=True):
                 # Without the pools file every current approval is a plain reviewer's.
                 r["approvalTag"] = POOL_TAG[r["pool"]] if pools_known else "reviewer"
     approvals = [k for k in APPROVAL_TAGS if any(r["approvalTag"] == k for r in reviewers)]
-    # Feedback: a reviewer whose standing review is a comment or a change request; its time is their newest review.
-    feedback = [parse_ts(latest[r["login"]]["submittedAt"]) for r in reviewers
-                if r["status"] in ("Commented", "Changes requested") and (latest.get(r["login"]) or {}).get("submittedAt")]
+    feedback = feedback_times(reviewers, latest)
     author_after = bool(feedback) and any(who == author and t > max(feedback) for t, who in answers)
     # The latest current maintainer approval, for "no feedback later than that approval".
     mt_at = max((parse_ts(r["statusAt"]) for r in reviewers if r["approvalTag"] == "maintainer" and r["statusAt"]),
@@ -455,6 +453,14 @@ def shape(node, fp_pool, mt_pool, now, pools_known=True):
         "humanReviewed": reviewed_by_human, "reviewers": reviewers,
         "truncated": truncated,
     }
+
+
+def feedback_times(reviewers, latest):
+    """Feedback, the one place it is defined: the times of the human reviewers whose standing GitHub review is a
+    comment or a change request (each one's newest review). Only reviews count: a plain PR comment is not read as
+    feedback (the user's decision of 2026-12-10, stages-brief.md)."""
+    return [parse_ts(latest[r["login"]]["submittedAt"]) for r in reviewers
+            if r["status"] in ("Commented", "Changes requested") and (latest.get(r["login"]) or {}).get("submittedAt")]
 
 
 def turn(draft, feedback, author_after, reviewed, maintainer_at, changes_requested):

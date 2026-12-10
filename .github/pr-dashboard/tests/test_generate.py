@@ -608,7 +608,7 @@ def _page_js(names):
 
 
 LAYOUT_FNS = ("esc", "GEN", "since", "dur", "STAGE_CLASS", "STAGE_TIP", "TAG_ORDER", "TAG_LABEL", "TAG_WHO", "STATUS", "person",
-              "prLink", "CHECKS", "checksCell", "stageCell", "revLabel", "staleNote", "ACT", "starCell",
+              "prLink", "CHECKS", "checksCell", "stageCell", "revLabel", "revClass", "staleNote", "ACT", "starCell",
               "reviewerCell", "prCells", "truncCell", "ago", "reviewStatus", "requestText", "theirReviewCell",
               "personHead", "NUM_HEAD")
 
@@ -1172,8 +1172,8 @@ class SiteTest(unittest.TestCase):
         rev = run_page("reviewers.html", site_data(), 'console.log(JSON.stringify(FAKE.els.cards.innerHTML));')
         card = re.compile(r'<div class="card" role="group" aria-label="[^"]*"><div class="v">(.*?)</div><div class="k">([^<]*)</div></div>')
         main_cards, rev_cards = card.findall(got["cards"]), card.findall(rev)
-        self.assertEqual((len(main_cards), len(rev_cards)), (5, 13))
-        self.assertEqual(main_cards, [rev_cards[i] for i in (0, 1, 3, 4, 5)])
+        self.assertEqual((len(main_cards), len(rev_cards)), (5, 11))
+        self.assertEqual(main_cards, [rev_cards[i] for i in (0, 1, 6, 8, 9)])
         s = data["summary"]
         self.assertEqual([v for v, _ in main_cards], [str(s["open"]), "1d", str(s["noHumanReview"]), str(s["failing"]),
                                                       str(s["conflicts"])])
@@ -1561,7 +1561,7 @@ console.log(JSON.stringify([theirReviewCell(rows[1]), theirReviewCell(rows[2]), 
         got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
         star = re.findall(r'<span class="star" role="img" aria-label="([^"]*)" title="([^"]*)">\u2605</span>', got[0])
         self.assertEqual(star, [("new author activity since this review",
-                                 "author commented 2h ago, after your review; also pushed 5h ago")])
+                                 "author commented 2h ago, after this review; also pushed 5h ago")])
         # The pill and its star stay on one line.
         self.assertRegex(got[0], r'^<td><span class="nowrap"><span class="pill info"[^>]*>commented</span><span class="star"')
         self.assertNotIn("star", got[1])
@@ -1726,14 +1726,93 @@ class RenderTest(unittest.TestCase):
         # One turn pill, then the tags in display order (maintainer first) whatever order the data lists them in.
         self.assertEqual([(c, t) for c, _, t in pills], [("ok", "Waiting on merge"), ("ok", "\u2713 maintainer"),
                                                          ("ok", "\u2713 first pass")])
-        self.assertEqual(pills[1][1], "Current approval (maintainer pool): mt1 approved 2d ago. No code change since.")
-        self.assertEqual(pills[2][1], "Current approval (first-pass pool): fp1 approved 4h ago. No code change since.")
+        self.assertEqual(pills[1][1], "Current approval (maintainer pool): mt1 approved 2d ago. No commits since, apart from merge commits (such as merging the base branch in).")
+        self.assertEqual(pills[2][1], "Current approval (first-pass pool): fp1 approved 4h ago. No commits since, apart from merge commits (such as merging the base branch in).")
         self.assertEqual(got[0].count('class="pill'), 3)  # the stale fp2 approval gives no tag
         self.assertEqual(re.findall(r">([^<]*)</span>", got[1]), ["Needs first review"])
 
     def test_real_template_has_one_placeholder(self):
         for template, _, _ in g.SITE_PAGES:
             self.assertEqual(read_src(template).count(g.PLACEHOLDER), 1, template)
+
+
+
+HOSTILE = '"><img src=x onerror=alert(1)>'
+
+
+class StatusFixesTest(unittest.TestCase):
+    """B3 to B7 of the integration step."""
+
+    def js(self, body):
+        js = js_prefix() + _page_js(LAYOUT_FNS) + "\n" + body
+        return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+
+    @needs_node
+    def test_b7_hostile_login_in_tag_and_star_tooltips(self):
+        p = {"stage": "merge", "approvals": ["maintainer"], "reviewers": [
+            {"login": HOSTILE, "approvalTag": "maintainer", "statusAt": "2026-12-08T00:00:00Z"}]}
+        row = {"login": HOSTILE, "status": "Commented", "statusAt": "2026-12-08T00:00:00Z", "dismissed": False,
+               "reRequested": False, "requestedNow": False, "reviewed": True, "via": "manual", "staleApproval": False,
+               "newAuthorActivity": True, "newAuthorActivityKind": "comment", "newAuthorActivityAt": "2026-12-09T22:00:00Z",
+               "newAuthorActivityAlso": [["commit", "2026-12-09T19:00:00Z"]]}
+        got = self.js(f"console.log(JSON.stringify([stageCell({json.dumps(p)}), theirReviewCell({json.dumps(row)})]));")
+        for html in got:
+            self.assertNotIn("<img", html)
+            for title in re.findall(r'title="([^"]*)"', html):
+                self.assertNotIn("<", title)
+        self.assertIn("&quot;&gt;&lt;img src=x", got[0])  # the login is in the tag tooltip, escaped
+        self.assertIn("after this review", got[1])           # B6
+
+    def test_b7_two_different_tags_count_once(self):
+        rv = lambda who: review(user(who), "APPROVED", D(5))
+        prs = [g.shape(node(number=1, reviews=[rv("fp1"), rv("zed")]), FP, MT, NOW),
+               g.shape(node(number=2, reviews=[rv("zed")]), FP, MT, NOW)]
+        self.assertEqual(prs[0]["approvals"], ["first-pass", "reviewer"])
+        s = g.summarize(prs, NOW)
+        self.assertEqual(s["approvalTags"], {"maintainer": 0, "first-pass": 1, "reviewer": 2})
+        # A PR with both non-maintainer tags is one PR, not two.
+        self.assertEqual((s["approvalTagsFirstPassOrReviewer"], s["approvalTagsMaintainerAndOther"]), (2, 0))
+
+    @needs_node
+    def test_b4_stale_approval_reads_stale_and_is_muted(self):
+        p = g.shape(node(reviews=[review(user("fp1"), "APPROVED", D(5)), review(user("mt1"), "APPROVED", D(7))],
+                         committed=D(6)), FP, MT, NOW)
+        stale = next(r for r in p["reviewers"] if r["login"] == "fp1")
+        row = g.people([p], sorted(FP), sorted(MT))
+        own = next(x for x in row if x["login"] == "fp1")["prs"][0]
+        got = self.js(f"const p = {json.dumps(p)}, own = {json.dumps(own)};\n"
+                      "console.log(JSON.stringify([reviewerCell(p), theirReviewCell(own)]));")
+        self.assertTrue(stale["staleApproval"])
+        pills = re.findall(r'<span class="pill (\w+)" title="([^"]*)">([^<]*)</span>', got[0])
+        self.assertIn(("mute", "first-pass pool, manual, approved 35d ago, code changed since", "fp1: approved, stale"), pills)
+        self.assertIn(("ok", "maintainer pool, manual", "mt1: approved"), pills)
+        self.assertRegex(got[1], r'<span class="pill mute" title="Approved \d+d ago, code changed since[^"]*">approved, stale</span>')
+
+    def test_b3_pages_say_plain_comments_are_not_read(self):
+        js = read_src("shared.js")
+        tips = re.search(r"const STAGE_TIP = \{(.*?)\n\};", js, re.S).group(1)
+        for key in ("first", "merge", "author"):
+            line = re.search(rf"^  {key}: (.*)$", tips, re.M).group(1)
+            self.assertIn("plain PR comments are not read", line, key)
+        self.assertIn("GitHub review", re.search(r"^  first: (.*)$", tips, re.M).group(1))
+        self.assertIn("needs first review (no human GitHub review, non-draft; PR comments not read)", js)
+        self.assertIn("plain PR comments are not read", read_src("reviewers.html"))
+        self.assertEqual(read_src("authors.html").count("plain PR comments are not read"), 3)
+        # The rule itself is in one place.
+        src = read_src("generate.py")
+        self.assertEqual(src.count('("Commented", "Changes requested")'), 1)
+        self.assertIn("feedback = feedback_times(reviewers, latest)", src)
+
+    @needs_node
+    def test_b5_reviewers_cards_turns_in_rule_order(self):
+        got = run_page("reviewers.html", site_data(), 'console.log(JSON.stringify(FAKE.els.cards.innerHTML));')
+        labels = re.findall(r'<div class="k">([^<]*)</div>', got)
+        self.assertFalse(any("\u2713" in k for k in labels))
+        turns = [i for i, k in enumerate(labels) if k.split(" (")[0] in
+                 ("drafts", "waiting on merge", "waiting on author", "needs first review", "waiting on reviewer")]
+        self.assertEqual([labels[i].split(" (")[0] for i in turns],
+                         ["drafts", "waiting on merge", "waiting on author", "needs first review", "waiting on reviewer"])
+        self.assertEqual(turns, list(range(turns[0], turns[0] + 5)))  # next to each other
 
 
 if __name__ == "__main__":

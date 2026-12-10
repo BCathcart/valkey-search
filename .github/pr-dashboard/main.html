@@ -58,7 +58,7 @@ const LINKS = [
 $("links").innerHTML = LINKS.map(([path, name, what]) => `<a href="${href(path)}"><b>${name}</b><span>${what}</span></a>`).join("");
 // Five headline cards; the rest are on the reviewers page. Indexes into the shared cards: open PRs, median age,
 // needs first review (no human review), failing CI, merge conflicts.
-drawCards([0, 1, 3, 4, 5], "Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). The reviewers page has these cards and more.");
+drawCards(MAIN_CARDS, "Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). The reviewers page has these cards and more.");
 $("bpCards").innerHTML = bpNumber ? `<div class="card" role="group" aria-label="${esc(bpNumber[1])}"><div class="v"><a href="${href("backports/")}">${bpNumber[0]}</a></div><div class="k">${esc(bpNumber[1].split(";")[0])}</div></div>` : "";
 $("bpNote").textContent = !BS ? "The backports data of this run could not be read, so no backports number is shown."
   : `The same number as the row count of the first table on the backports page, from its data generated ${BP.generatedAt}`
