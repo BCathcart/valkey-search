@@ -31,7 +31,7 @@ Where each rule lives, the page code that shows it, and the tests that fail when
 | The approval tags | `APPROVAL_TAGS`, `POOL_TAG`, `approval_state()` | `TAG_ORDER`, `TAG_LABEL`, `TAG_WHO` | `test_review_rules.TurnTest`, `test_vocabulary.VocabularyTest` |
 | Auto or manual, and the pool of a reviewer | `auto_assignments()` (`FP_RE`, `MT_RE`, `TRUSTED_ASSOCIATIONS`), `reviewer_pool()`; the pools file: `fetch_pools()`, `parse_pools()` | `POOL_TITLE` (`reviewers.html`) | `test_review_rules.ReviewerRowTest`, `test_pools.PoolsTest` |
 | Who counts as a bot | `is_bot()`, `BOT_STEMS` | | `test_review_rules.ReviewerRowTest` |
-| Idle and its ranges | `human_activity()`, `IDLE_BUCKETS`, `idle_ranges()` | `IDLE` (`reviewers.html`) | `test_review_rules.ActivityTest`, `test_aggregates.SummaryTest` |
+| Idle and its ranges | `human_activity()`, `IDLE_BUCKETS`, `idle_ranges()` | `IDLE` (`reviewers.html`) | `test_review_rules.ActivityTest`, `test_aggregates.SummaryTest`, `test_vocabulary.VocabularyTest` |
 | Whose move a reviewer row waits on (`data.json` only) | `whose_move()`, its inputs in `activity_since_review()` | | `test_review_rules.WhoseMoveTest` |
 | The star | `new_author_activity()`, `author_answers()` | `starCell` (`reviewers.html`) | `test_review_rules.StarTest`, `test_review_pages.ReviewerQueueTest` |
 | CI states | `check_state()`, `FAILED_RUN_STATES`, `FAILED_CONTEXT_STATES` | `CHECKS`, `checksCell` | `test_review_rules.ChecksTest` |

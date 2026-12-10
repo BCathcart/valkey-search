@@ -1,5 +1,5 @@
-"""One vocabulary: the turn, approval-tag and backport-state keys the generators write are the keys the page scripts
-know. A turn, tag or state added on one side only fails here, naming the table that misses it."""
+"""One vocabulary: the turn, approval-tag, idle-range and backport-state keys the generators write are the keys the
+page scripts know. A turn, tag, range or state added on one side only fails here, naming the table that misses it."""
 
 import re
 import unittest
@@ -25,6 +25,12 @@ class VocabularyTest(unittest.TestCase):
         for table in ("label", "who"):
             self.assertEqual(sorted(got[table]), sorted(g.APPROVAL_TAGS), f"{table}: one entry per approval tag")
         self.assertEqual(sorted(g.POOL_TAG.values()), sorted(g.APPROVAL_TAGS))
+
+    @needs_node
+    def test_idle_ranges(self):
+        got = reviewers_page("console.log(JSON.stringify(IDLE.map(x => x[0])));")
+        self.assertEqual(got, list(g.idle_ranges([])), "IDLE (reviewers.html): one entry per range of generate.idle_ranges()")
+        self.assertIn(">14d", g.summarize([], h.NOW)["idleHuman"], "reviewers.html reads idleHuman['>14d']")
 
     def test_author_turn_columns(self):
         self.assertEqual(sorted(g.AUTHOR_TURN_FIELDS), sorted(g.STAGES), "AUTHOR_TURN_FIELDS: one field per turn")
