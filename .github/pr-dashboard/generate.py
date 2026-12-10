@@ -81,13 +81,17 @@ MT_RE = re.compile(r"(?m)^[ \t]*(?:[-*+][ \t]+)?\*\*Maintainer Reviewer:\s*@([A-
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 BOT_STEMS = ("coderabbit", "greptile", "sonarcloud", "codecov", "dependabot", "github-actions")
 STATE_MAP = {"APPROVED": "Approved", "CHANGES_REQUESTED": "Changes requested", "COMMENTED": "Commented"}
+# Turn values (data.json "stage"), in rule order: who acts next. See turn() and README.md.
 STAGES = {
     "draft": "Draft",
-    "review": "Ready to review",
-    "changes": "Changes requested",
-    "maintainer": "Ready for maintainer",
-    "approved": "Approved by maintainer",
+    "merge": "Waiting on merge",
+    "author": "Waiting on author",
+    "first": "Needs first review",
+    "reviewer": "Waiting on reviewer",
 }
+# Approval tags (data.json "approvals"), in display order, and the pool each one stands for.
+APPROVAL_TAGS = ("maintainer", "first-pass", "reviewer")
+POOL_TAG = {"maintainer": "maintainer", "first-pass": "first-pass", "other": "reviewer"}
 IDLE_BUCKETS = (7, 14, 30)
 # Check-run and status-context states counted as "failed" in the failing-check
 # count. They are the states GitHub's rollup treats as a failure.
@@ -224,7 +228,7 @@ def rnd(x):
     return None if x is None else round(x, 1)
 
 
-def shape(node, fp_pool, mt_pool, now):
+def shape(node, fp_pool, mt_pool, now, pools_known=True):
     num = node["number"]
     author_actor = node.get("author") or {}
     author = author_actor.get("login") or "(ghost)"
@@ -376,16 +380,46 @@ def shape(node, fp_pool, mt_pool, now):
             "statusAt": stand.get("submittedAt") or None, "waitSeconds": wait_s,
         })
 
-    if node["isDraft"]:
-        stage = "draft"
-    elif any(r["status"] == "Changes requested" for r in reviewers if r["pool"] != "other"):
-        stage = "changes"
-    elif any(r["status"] == "Approved" for r in reviewers if r["pool"] == "maintainer"):
-        stage = "approved"
-    elif any(r["status"] == "Approved" for r in reviewers if r["pool"] == "first-pass"):
-        stage = "maintainer"
-    else:
-        stage = "review"
+    # The star on a reviewer's own pill: the PR author was active after that reviewer's latest review. Author
+    # activity is the generator's answers: their comments and reviews, and their non-merge commits among those read.
+    author_acts = [(t, kind) for t, who, kind in human if who == author and kind in ("comment", "review")] \
+        + [(t, "commit") for t, who, is_merge in commits_read if who == author and not is_merge]
+    for r in reviewers:
+        rt = (latest.get(r["login"]) or {}).get("submittedAt")
+        newer = [] if node["isDraft"] or r["dismissed"] or not rt else \
+            [(t, k) for t, k in author_acts if t > parse_ts(rt)]
+        per_kind = {}
+        for t, k in newer:
+            per_kind[k] = max(per_kind.get(k, t), t)
+        ordered = sorted(per_kind.items(), key=lambda kv: kv[1], reverse=True)
+        fmt = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
+        r["newAuthorActivity"] = bool(ordered)
+        r["newAuthorActivityKind"] = ordered[0][0] if ordered else None
+        r["newAuthorActivityAt"] = fmt(ordered[0][1]) if ordered else None
+        # The latest of each other kind, newest first: [kind, time].
+        r["newAuthorActivityAlso"] = [[k, fmt(t)] for k, t in ordered[1:]]
+
+    # Current approval: a standing approval with no non-merge commit (among the commits read) later than it.
+    code_times = [t for t, _, is_merge in commits_read if not is_merge]
+    last_code = max(code_times) if code_times else None
+    for r in reviewers:
+        r["staleApproval"], r["approvalTag"] = False, None
+        if r["status"] == "Approved":
+            if last_code is not None and r["statusAt"] and last_code > parse_ts(r["statusAt"]):
+                r["staleApproval"] = True
+            else:
+                # Without the pools file every current approval is a plain reviewer's.
+                r["approvalTag"] = POOL_TAG[r["pool"]] if pools_known else "reviewer"
+    approvals = [k for k in APPROVAL_TAGS if any(r["approvalTag"] == k for r in reviewers)]
+    # Feedback: a reviewer whose standing review is a comment or a change request; its time is their newest review.
+    feedback = [parse_ts(latest[r["login"]]["submittedAt"]) for r in reviewers
+                if r["status"] in ("Commented", "Changes requested") and (latest.get(r["login"]) or {}).get("submittedAt")]
+    author_after = bool(feedback) and any(who == author and t > max(feedback) for t, who in answers)
+    # The latest current maintainer approval, for "no feedback later than that approval".
+    mt_at = max((parse_ts(r["statusAt"]) for r in reviewers if r["approvalTag"] == "maintainer" and r["statusAt"]),
+                default=None)
+    stage = turn(node["isDraft"], feedback, author_after, reviewed_by_human, mt_at,
+                 any(r["status"] == "Changes requested" for r in reviewers))
 
     roll = commit.get("statusCheckRollup") or {}
     checks = {"SUCCESS": "pass", "FAILURE": "fail", "ERROR": "fail",
@@ -411,10 +445,30 @@ def shape(node, fp_pool, mt_pool, now):
         "idleDays": rnd(days(now, last_human)),
         "checks": checks, "failedChecks": failed_checks, "checksNeedAction": needs_action, "mergeable": node.get("mergeable") or "UNKNOWN",
         "conflict": node.get("mergeable") == "CONFLICTING",
-        "stage": stage,
+        "stage": stage, "approvals": approvals,
         "humanReviewed": reviewed_by_human, "reviewers": reviewers,
         "truncated": truncated,
     }
+
+
+def turn(draft, feedback, author_after, reviewed, maintainer_at, changes_requested):
+    """The PR's turn (data.json "stage"): the first rule that applies, in STAGES order.
+
+    feedback: the times of the human reviewers' standing comments and change requests (each reviewer's newest
+    review); author_after: the author was active after the newest of them; reviewed: some human other than the
+    author has reviewed; maintainer_at: the time of the latest current maintainer-pool approval, or None;
+    changes_requested: some human reviewer's standing review is a change request (it blocks merge whatever its
+    date). A maintainer who approves after another reviewer's feedback has accepted the PR as it stands.
+    """
+    if draft:
+        return "draft"
+    if maintainer_at is not None and not changes_requested and not any(t > maintainer_at for t in feedback):
+        return "merge"
+    if feedback and not author_after:
+        return "author"
+    if not reviewed:
+        return "first"
+    return "reviewer"
 
 
 def whose_move(r, draft):
@@ -507,6 +561,10 @@ def summarize(prs, now):
         "mergePending": sum(1 for p in prs if p["mergeable"] == "UNKNOWN"),
         "drafts": sum(1 for p in prs if p["draft"]),
         "stages": {k: sum(1 for p in prs if p["stage"] == k) for k in STAGES},
+        # PRs per approval tag; a PR can have several, and any turn.
+        "approvalTags": {k: sum(1 for p in prs if k in p["approvals"]) for k in APPROVAL_TAGS},
+        "approvalTagsFirstPassOrReviewer": sum(1 for p in prs if {"first-pass", "reviewer"} & set(p["approvals"])),
+        "approvalTagsMaintainerAndOther": sum(1 for p in prs if "maintainer" in p["approvals"] and len(p["approvals"]) > 1),
         # Cumulative (a PR idle 40 days is in all three); kept for tracking.
         "idleHuman": {f">{d}d": sum(1 for x in idle if x > d) for d in IDLE_BUCKETS},
         # Non-overlapping ranges with the same boundaries; they sum to "open".
@@ -568,6 +626,9 @@ def people(prs, fp_pool, mt_pool):
                      "mergeSinceReview": r["mergeSinceReview"], "ownActiveDays": r["ownActiveDays"],
                      "activeAfterAuthor": r["activeAfterAuthor"],
                      "statusAt": r["statusAt"], "waitSeconds": r["waitSeconds"],
+                     "staleApproval": r["staleApproval"], "approvalTag": r["approvalTag"],
+                     "newAuthorActivity": r["newAuthorActivity"], "newAuthorActivityKind": r["newAuthorActivityKind"],
+                     "newAuthorActivityAt": r["newAuthorActivityAt"], "newAuthorActivityAlso": r["newAuthorActivityAlso"],
                      "move": r["move"], "moveWhy": r["moveWhy"]}
                     for n, r in sorted(rows.items(), key=order_key)],
         })
@@ -577,10 +638,12 @@ def people(prs, fp_pool, mt_pool):
 def authors(prs, now):
     """Per-author counts: one entry per login with an open PR (bots and automation accounts included).
 
-    Order: most open PRs first, then login. Drafts, noHumanReview, changesRequested and approvedByMaintainer
-    never overlap (a draft is in the Draft stage, and a PR without a human review is in Ready to review);
-    failing, conflicts and failingOrConflict can overlap any of them.
+    Order: most open PRs first, then login. The five turn counts (waitingOnAuthor, waitingOnReviewer,
+    needsFirstReview, waitingOnMerge, drafts) never overlap and add up to open; failing, conflicts and
+    failingOrConflict can overlap any of them.
     """
+    turn_field = {"author": "waitingOnAuthor", "reviewer": "waitingOnReviewer", "first": "needsFirstReview",
+                  "merge": "waitingOnMerge", "draft": "drafts"}
     by = {}
     for p in prs:
         by.setdefault(p["author"], []).append(p)
@@ -591,10 +654,7 @@ def authors(prs, now):
         out.append({
             "login": login, "kind": ps[0]["authorKind"],
             "open": len(ps),
-            "drafts": sum(1 for p in ps if p["draft"]),
-            "noHumanReview": sum(1 for p in ps if not p["draft"] and not p["humanReviewed"]),
-            "changesRequested": sum(1 for p in ps if p["stage"] == "changes"),
-            "approvedByMaintainer": sum(1 for p in ps if p["stage"] == "approved"),
+            **{f: sum(1 for p in ps if p["stage"] == k) for k, f in turn_field.items()},
             "failing": sum(1 for p in ps if p["checks"] == "fail"),
             "conflicts": sum(1 for p in ps if p["conflict"]),
             "failingOrConflict": sum(1 for p in ps if p["checks"] == "fail" or p["conflict"]),
@@ -619,7 +679,8 @@ def render(template, data):
 def build(token, owner, repo, now):
     pools = fetch_pools(token, owner, repo)
     fp_pool, mt_pool = pools or ([], [])
-    prs = [shape(n, set(fp_pool), set(mt_pool), now) for n in fetch_prs(token, owner, repo)]
+    prs = [shape(n, set(fp_pool), set(mt_pool), now, pools_known=pools is not None)
+           for n in fetch_prs(token, owner, repo)]
     return {
         "repo": f"{owner}/{repo}", "poolsMissing": pools is None,
         "generatedAt": now.strftime("%Y-%m-%d %H:%M UTC"),

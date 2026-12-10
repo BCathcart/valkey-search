@@ -58,9 +58,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .info { color: var(--info); } .mute { color: var(--muted); }
 .pr-title { min-width: 110px; max-width: 520px; overflow-wrap: anywhere; }
 th.wrap-head { white-space: normal; }
-/* Expandable per-person rows (reviewers and authors). --stats: number of stat columns after the name. */
+.nowrap { white-space: nowrap; }
+.star { color: var(--warn); font-size: 13px; margin: 0 2px 0 1px; cursor: help; }
+/* Expandable per-person rows (reviewers and authors). --stats: number of stat columns after the name;
+   --stat-min: their narrowest width (authors has 9 columns, so it takes 52px to fit at 768 px). */
 .people-head, details.person > summary { display: grid; gap: 8px; align-items: center;
-   grid-template-columns: minmax(130px, 1.4fr) repeat(var(--stats, 7), minmax(60px, 1fr)); }
+   grid-template-columns: minmax(130px, 1.4fr) repeat(var(--stats, 7), minmax(var(--stat-min, 60px), 1fr)); }
 .people-head { padding: 0 12px 0 26px; font-size: 12px; color: var(--muted); font-weight: 600; }
 details.person { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; background: var(--card); }
 details.person > summary { cursor: pointer; padding: 8px 12px 8px 26px; list-style: none; position: relative; }

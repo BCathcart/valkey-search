@@ -17,16 +17,17 @@
 <p class="sub">One row per author with an open PR, bots and automation accounts included. Expand an author to see their open PRs in the same columns as All open PRs on the reviewers page, without the Author column. Click a column heading to sort.</p>
 <details class="legend"><summary>What do these columns mean?</summary><dl>
   <dt>Open PRs</dt><dd>The author's open PRs, drafts included.</dd>
+  <dt>Waiting on author</dt><dd>PRs whose turn is Waiting on author: the author's own to-do (a reviewer's comment or change request is newer than the author's latest commit, comment or review).</dd>
+  <dt>Waiting on reviewer</dt><dd>PRs whose turn is Waiting on reviewer: the author answered the feedback, the code changed after the approvals, or only a non-maintainer approved.</dd>
+  <dt>Needs first review</dt><dd>Non-draft PRs that no human other than the author has reviewed yet.</dd>
+  <dt>Waiting on merge</dt><dd>PRs a maintainer-pool reviewer approved on the current code, with no change request standing and no feedback newer than that approval.</dd>
   <dt>Drafts</dt><dd>Open PRs that are drafts.</dd>
-  <dt>No human review (non-draft)</dt><dd>Non-draft PRs with no review from anyone other than a bot or the author.</dd>
-  <dt>Changes requested</dt><dd>PRs in the Changes requested stage (a pool reviewer asked for changes).</dd>
-  <dt>Approved by maintainer</dt><dd>PRs in the Approved by maintainer stage (a maintainer-pool reviewer's standing review is an approval and no pool reviewer requested changes).</dd>
   <dt>Failing / conflicted</dt><dd>PRs whose CI is failing or that have a merge conflict; a PR with both counts once.</dd>
-  <dt>Overlaps</dt><dd>Drafts, No human review, Changes requested and Approved by maintainer never overlap: each is a different stage (a PR with no human review is Ready to review). The rest of Open PRs are Ready to review PRs that have a human review and Ready for maintainer PRs. Failing / conflicted can overlap any of the others, drafts included.</dd>
+  <dt>Overlaps</dt><dd>Waiting on author, Waiting on reviewer, Needs first review, Waiting on merge and Drafts are the five turns: they never overlap and add up to Open PRs. Failing / conflicted can overlap any of them, drafts included.</dd>
   <dt>Oldest / median age</dt><dd>Time since the author opened their oldest open PR, and the median over all their open PRs, drafts included.</dd>
-  <dt>Expanded rows</dt><dd>The same columns as All open PRs on the reviewers page (PR, Title, Age, Idle, Reviewers, Checks, Stage), without Author, oldest PR first.</dd>
+  <dt>Expanded rows</dt><dd>The same columns as All open PRs on the reviewers page (PR, Title, Age, Idle, Reviewers, Checks, Status), without Author, oldest PR first. The turn and approval filters above the list keep only the PRs that match, and only the authors who have one.</dd>
   <dt>Durations</dt><dd>Every age and idle time on the page is the exact time since the event as of the page's generation time (the "Generated" line), cut down to whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>
-  <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved by maintainer (a maintainer-pool reviewer's standing review is an approval and no pool reviewer requested changes).</dd>
+  <dt>Status</dt><dd>As on the reviewers page: one turn pill saying who acts next (Draft, Waiting on merge, Waiting on author, Needs first review, Waiting on reviewer; the first rule that applies), then one tag per kind of current approval (&check; maintainer, &check; first pass, &check; reviewer). An approval is current when no commit other than a merge commit is later than it. Hover a pill for the rule, or for who approved and when.</dd>
   <dt>Reviewers</dt><dd>Every human reviewer of the PR with their status, as on the reviewers page; bot and AI reviewers are left out there and here: not reviewed, commented, changes requested, approved or dismissed, with ", re-requested" when GitHub asked them again after their latest review, and "(auto)" for an auto-assigned reviewer.</dd>
   <dt>CI pills</dt><dd>CI passing, CI failing, CI running, no CI: GitHub's check rollup for the head commit. CI failing (N): N unsuccessful checks (failed, timed out, cancelled, startup failure or action required, plus failed or errored status contexts). CI needs action (N): every unsuccessful check is waiting for someone to act (for example DCO); still counted as failing CI.</dd>
   <dt>Merge pills</dt><dd>merge conflict: GitHub says the PR conflicts with its base. merge check pending: GitHub has not finished computing that yet.</dd>
@@ -34,16 +35,19 @@
 </dl></details>
 <div class="filters">
   <input type="search" id="q" aria-label="Filter authors by login" placeholder="Filter: author login">
+  <select id="fStage" aria-label="Whose turn"><option value="">Any turn</option></select>
+  <select id="fTag" aria-label="Approval tag"><option value="">Any approvals</option><option value="none">No current approval</option></select>
   <span class="count" id="count" aria-live="polite"></span>
 </div>
-<div id="authors" style="--stats: 8">
+<div id="authors" style="--stats: 9; --stat-min: 52px">
   <div class="people-head" id="authorsHead">
     <div data-k="login"><button type="button">Author</button></div>
     <div class="num" data-k="open"><button type="button">Open PRs</button></div>
+    <div class="num" data-k="waitingOnAuthor"><button type="button">Waiting on author</button></div>
+    <div class="num" data-k="waitingOnReviewer"><button type="button">Waiting on reviewer</button></div>
+    <div class="num" data-k="needsFirstReview"><button type="button">Needs first review</button></div>
+    <div class="num" data-k="waitingOnMerge"><button type="button">Waiting on merge</button></div>
     <div class="num" data-k="drafts"><button type="button">Drafts</button></div>
-    <div class="num" data-k="noHumanReview"><button type="button">No human review (non-draft)</button></div>
-    <div class="num" data-k="changesRequested"><button type="button">Changes requested</button></div>
-    <div class="num" data-k="approvedByMaintainer"><button type="button">Approved by maintainer</button></div>
     <div class="num" data-k="failingOrConflict"><button type="button">Failing / conflicted</button></div>
     <div class="num" data-k="oldestAgeSeconds"><button type="button">Oldest</button></div>
     <div class="num" data-k="medianAgeSeconds"><button type="button">Median age</button></div>
@@ -63,10 +67,16 @@ siteNav("Authors");
 freshLine(`Open pull requests in <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>, by author.`);
 
 // Per-author table: the All open PRs columns from the shared cells, without Author.
-const AUTHOR_HEAD = ["PR", "Title", "Age", "Idle", "Reviewers", "Checks", "Stage"];
+const AUTHOR_HEAD = ["PR", "Title", "Age", "Idle", "Reviewers", "Checks", "Status"];
+// The turn and approval filters: a PR matches when its turn and tags match both.
+const fTurn = () => $("fStage").value, fTagV = () => $("fTag").value;
+const prMatches = p => (!fTurn() || p.stage === fTurn())
+  && (!fTagV() || (fTagV() === "none" ? !p.approvals.length : p.approvals.includes(fTagV())));
+$("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(L[k])}</option>`).join("");
+$("fTag").innerHTML += TAG_ORDER.map(k => `<option value="${k}">${TAG_LABEL[k]}</option>`).join("");
 const NUM_HEAD = new Set(["PR", "Age", "Idle"]);
 function authorHtml(a) {
-  const rows = a.prs.map(n => {
+  const rows = a.prs.filter(n => prMatches(prByNum[n])).map(n => {
     const p = prByNum[n], c = prCells(p);
     return `<tr>${c.pr}${c.title}${c.age}${c.idle}<td>${reviewerCell(p)}</td>${c.checks}${c.stage}</tr>`;
   }).join("");
@@ -78,10 +88,11 @@ function authorHtml(a) {
   return `<details class="person"><summary>
       <div class="who">${esc(a.login)}</div>
       ${stat("open PRs", a.open)}
+      ${stat("waiting on author", a.waitingOnAuthor)}
+      ${stat("waiting on reviewer", a.waitingOnReviewer)}
+      ${stat("needs first review", a.needsFirstReview)}
+      ${stat("waiting on merge", a.waitingOnMerge)}
       ${stat("drafts", a.drafts)}
-      ${stat("no human review (non-draft)", a.noHumanReview)}
-      ${stat("changes requested", a.changesRequested)}
-      ${stat("approved by maintainer", a.approvedByMaintainer)}
       ${stat("failing / conflicted", a.failingOrConflict, a.failingOrConflict ? "bad" : "")}
       ${stat("oldest", dur(a.oldestAgeSeconds))}
       ${stat("median age", dur(a.medianAgeSeconds))}
@@ -97,14 +108,14 @@ const aSort = {key: "open", dir: -1};
 const byOpenThenLogin = (a, b) => b.open - a.open || a.login.localeCompare(b.login, undefined, {sensitivity: "base"});
 function drawAuthors() {
   const q = $("q").value.trim().toLowerCase();
-  const rows = DATA.authors.filter(a => !q || a.login.toLowerCase().includes(q));
+  const rows = DATA.authors.filter(a => (!q || a.login.toLowerCase().includes(q)) && a.prs.some(n => prMatches(prByNum[n])));
   rows.sort(byKey(aSort, byOpenThenLogin));
   $("authorRows").innerHTML = rows.length ? rows.map(authorHtml).join("") : `<p class="mute">No authors match this filter.</p>`;
   $("count").textContent = `${rows.length} of ${DATA.authors.length} authors`;
   markSort(aHeads, aSort);
 }
 sortable(aHeads, aSort, drawAuthors);
-$("q").addEventListener("input", drawAuthors);
+["q", "fStage", "fTag"].forEach(id => $(id).addEventListener("input", drawAuthors));
 drawAuthors();
 $("foot").innerHTML = `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
   ${S.truncated ? `PRs with more data than one query reads are marked "partial data" (${S.truncated} now). ` : ""}

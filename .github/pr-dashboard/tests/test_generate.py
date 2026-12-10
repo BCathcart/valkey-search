@@ -157,7 +157,7 @@ class ShapeTest(unittest.TestCase):
         r = p["reviewers"][0]
         self.assertEqual((r["status"], r["reviewed"]), ("Approved", True))
         self.assertEqual(r["lastReviewDays"], 35.0)  # the comment (Nov 5) is still the latest review
-        self.assertEqual(p["stage"], "approved")
+        self.assertEqual((p["stage"], p["approvals"]), ("merge", ["maintainer"]))  # their own comment is not feedback
 
     def test_later_changes_request_replaces_approval(self):
         n = node(reviews=[review(user("mt1"), "APPROVED", "2026-11-03T00:00:00Z"),
@@ -185,11 +185,11 @@ class ShapeTest(unittest.TestCase):
         for assoc in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", None):
             p = self.shape(node(reviews=rv, comments=[dict(forged, authorAssociation=assoc)]))
             r = p["reviewers"][0]
-            self.assertEqual((r["via"], r["pool"], p["stage"]), ("manual", "other", "review"), assoc)
+            self.assertEqual((r["via"], r["pool"], p["stage"], p["approvals"]), ("manual", "other", "reviewer", ["reviewer"]), assoc)
         for assoc in ("OWNER", "MEMBER", "COLLABORATOR"):
             p = self.shape(node(reviews=rv, comments=[dict(forged, authorAssociation=assoc)]))
             r = p["reviewers"][0]
-            self.assertEqual((r["via"], r["pool"], p["stage"]), ("auto", "maintainer", "approved"), assoc)
+            self.assertEqual((r["via"], r["pool"], p["stage"], p["approvals"]), ("auto", "maintainer", "merge", ["maintainer"]), assoc)
         # A GraphQL Bot counts whatever its association.
         p = self.shape(node(reviews=rv, comments=[auto_comment(mt="outsider", association="NONE")]))
         self.assertEqual(p["reviewers"][0]["via"], "auto")
@@ -371,11 +371,11 @@ class ShapeTest(unittest.TestCase):
         rv = lambda who, st: review(user(who), st, "2026-11-02T00:00:00Z")
         cases = [
             (dict(draft=True, reviews=[rv("mt1", "APPROVED")]), "draft"),
-            (dict(reviews=[rv("mt1", "APPROVED"), rv("fp1", "CHANGES_REQUESTED")]), "changes"),
-            (dict(reviews=[rv("mt1", "APPROVED"), rv("fp1", "APPROVED")]), "approved"),
-            (dict(reviews=[rv("fp1", "APPROVED")]), "maintainer"),
-            (dict(reviews=[rv("zed", "CHANGES_REQUESTED")]), "review"),  # "other" pool ignored
-            (dict(), "review"),
+            (dict(reviews=[rv("mt1", "APPROVED"), rv("fp1", "CHANGES_REQUESTED")]), "author"),
+            (dict(reviews=[rv("mt1", "APPROVED"), rv("fp1", "APPROVED")]), "merge"),
+            (dict(reviews=[rv("fp1", "APPROVED")]), "reviewer"),
+            (dict(reviews=[rv("zed", "CHANGES_REQUESTED")]), "author"),  # any human reviewer's feedback counts
+            (dict(), "first"),
         ]
         for kw, want in cases:
             self.assertEqual(self.shape(node(**kw))["stage"], want, kw)
@@ -607,7 +607,8 @@ def _page_js(names):
     return "\n".join(src)
 
 
-LAYOUT_FNS = ("esc", "GEN", "since", "dur", "STAGE_CLASS", "STATUS", "person", "prLink", "CHECKS", "checksCell", "stageCell", "revLabel",
+LAYOUT_FNS = ("esc", "GEN", "since", "dur", "STAGE_CLASS", "STAGE_TIP", "TAG_ORDER", "TAG_LABEL", "TAG_WHO", "STATUS", "person",
+              "prLink", "CHECKS", "checksCell", "stageCell", "revLabel", "staleNote", "ACT", "starCell",
               "reviewerCell", "prCells", "truncCell", "ago", "reviewStatus", "requestText", "theirReviewCell",
               "personHead", "NUM_HEAD")
 
@@ -647,7 +648,7 @@ class RoundSixTest(unittest.TestCase):
         r = p["reviewers"][0]
         self.assertEqual((r["status"], r["reRequested"], r["reviewed"]), ("Approved", True, True))
         self.assertEqual((r["move"], r["moveWhy"]), ("reviewer", "re-requested after their review"))
-        self.assertEqual(p["stage"], "maintainer")  # stage still reads the approval
+        self.assertEqual((p["stage"], p["approvals"]), ("reviewer", ["first-pass"]))  # the turn still reads the approval
         u = g.people([p], sorted(FP), sorted(MT))[0]
         # Counts unchanged: Awaiting is "not approved".
         self.assertEqual((u["awaiting"], u["requestedNow"], u["oldestWait"], u["unhealthy"]), (0, 0, None, 0))
@@ -789,7 +790,7 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual(got[1]["others"], '<span class="mute">none</span>')
         # Headers: ten columns, the review column named after the reviewer.
         heads = layout([(items[0][0], items[0][1], "Aksha1812"), (items[0][0], items[0][1], "allenss-amazon")])
-        base = ["PR", "Title", "Author", "Age", "Idle", None, "Other reviewers", "Checks", "Stage"]
+        base = ["PR", "Title", "Author", "Age", "Idle", None, "Other reviewers", "Checks", "Status"]
         for o, login in zip(heads, ("Aksha1812", "allenss-amazon")):
             self.assertEqual(o["head"], [h or f"{login}'s review" for h in base])
         self.assertEqual(layout([(items[0][0], items[0][1], "<b>x</b>")])[0]["head"][5], "&lt;b&gt;x&lt;/b&gt;'s review")
@@ -838,9 +839,23 @@ def fixture_data():
     return {"summary": g.summarize(prs, FIXTURE_NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
 
 
-ADDED = {"reviewer": {"statusAt", "waitSeconds"}, "row": {"statusAt", "waitSeconds"},
-         "person": {"oldestWaitSeconds", "medianWaitSeconds"},
-         "summary": {"medianAgeSeconds", "medianIdleHumanSeconds"}, "oldest": {"ageSeconds"}}
+STATUS_ADDED = {"staleApproval", "approvalTag", "newAuthorActivity", "newAuthorActivityKind", "newAuthorActivityAt",
+                "newAuthorActivityAlso"}
+ADDED = {"reviewer": {"statusAt", "waitSeconds"} | STATUS_ADDED, "row": {"statusAt", "waitSeconds"} | STATUS_ADDED,
+         "person": {"oldestWaitSeconds", "medianWaitSeconds"}, "pr": {"approvals"},
+         "summary": {"medianAgeSeconds", "medianIdleHumanSeconds", "approvalTags", "approvalTagsFirstPassOrReviewer",
+                     "approvalTagsMaintainerAndOther"}, "oldest": {"ageSeconds"}}
+# Values the Status change replaced on purpose (the turn keys); compared on their own in test_turn_values.
+CHANGED = {"pr": {"stage"}, "summary": {"stages"}}
+
+
+def drop_changed(d):
+    for k in CHANGED["summary"]:
+        d["summary"].pop(k)
+    for p in d["prs"]:
+        for k in CHANGED["pr"]:
+            p.pop(k)
+    return d
 
 
 def strip_added(d):
@@ -857,10 +872,12 @@ def strip_added(d):
             for k in ADDED["row"]:
                 r.pop(k)
     for p in d["prs"]:
+        for k in ADDED["pr"]:
+            p.pop(k)
         for r in p["reviewers"]:
             for k in ADDED["reviewer"]:
                 r.pop(k)
-    return d
+    return drop_changed(d)
 
 
 class ExactFieldsTest(unittest.TestCase):
@@ -871,11 +888,20 @@ class ExactFieldsTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "exact_hours_51eaadb.json")) as f:
             golden = json.load(f)
         data = fixture_data()
-        self.assertEqual(strip_added(data), golden)
+        self.assertEqual(strip_added(data), drop_changed(json.loads(json.dumps(golden))))
         # And nothing else was added.
         self.assertEqual(set(data["summary"]) - set(golden["summary"]), ADDED["summary"])
         self.assertEqual(set(data["people"][0]) - set(golden["people"][0]), ADDED["person"])
         self.assertEqual(set(data["prs"][0]["reviewers"][0]) - set(golden["prs"][0]["reviewers"][0]), ADDED["reviewer"])
+        self.assertEqual(set(data["prs"][0]) - set(golden["prs"][0]), ADDED["pr"])
+
+    def test_turn_values(self):
+        # The old stages of the same fixture were review, review, approved, draft.
+        d = fixture_data()
+        self.assertEqual([(p["number"], p["stage"], p["approvals"]) for p in d["prs"]],
+                         [(1, "first", []), (2, "reviewer", []), (3, "reviewer", ["first-pass"]), (4, "draft", [])])
+        # #2: mt1 commented, then the head commit (no linked user, so the author's) answered it.
+        self.assertEqual(d["summary"]["stages"], {"draft": 1, "merge": 0, "author": 0, "first": 1, "reviewer": 2})
 
     def test_exact_values(self):
         d = fixture_data()
@@ -964,7 +990,7 @@ console.log(JSON.stringify({{cards: cards.map(c => c[0]),
   people: people.map(u => [u.login, ...[...personHtml(u).matchAll(/<b>([^<]*)<\\/b><span class="lbl">(oldest|median) wait/g)].map(m => m[1])])}}));""",
                           names=names, pre=pre)
         # median age: (24 h + 47.28 h) / 2 = 35.64 h; oldest 39 days; median idle (1.15 h + 1.42 h) / 2 = 1.29 h.
-        self.assertEqual([got["cards"][1], got["cards"][2], got["cards"][9]],
+        self.assertEqual([got["cards"][1], got["cards"][2], got["cards"][-1]],
                          ["1d", '<a href="https://x/3">39d</a>', "1h"])
         # fp1: waits 1.33 h and 22.82 h, oldest 22h, median 12.08 h. mt1: one wait (re-request, 12 h).
         self.assertEqual(got["people"], [["fp1", "22h", "12h"], ["fp2", "-", "-"], ["mt1", "12h", "12h"]])
@@ -1143,12 +1169,12 @@ class SiteTest(unittest.TestCase):
         rev = run_page("reviewers.html", site_data(), 'console.log(JSON.stringify(FAKE.els.cards.innerHTML));')
         card = re.compile(r'<div class="card" role="group" aria-label="[^"]*"><div class="v">(.*?)</div><div class="k">([^<]*)</div></div>')
         main_cards, rev_cards = card.findall(got["cards"]), card.findall(rev)
-        self.assertEqual((len(main_cards), len(rev_cards)), (5, 10))
+        self.assertEqual((len(main_cards), len(rev_cards)), (5, 13))
         self.assertEqual(main_cards, [rev_cards[i] for i in (0, 1, 3, 4, 5)])
         s = data["summary"]
         self.assertEqual([v for v, _ in main_cards], [str(s["open"]), "1d", str(s["noHumanReview"]), str(s["failing"]),
                                                       str(s["conflicts"])])
-        self.assertEqual([k.split(" ")[0] for _, k in main_cards], ["open", "median", "no", "failing", "merge"])
+        self.assertEqual([k.split(" ")[0] for _, k in main_cards], ["open", "median", "needs", "failing", "merge"])
         self.assertIn("Generated 2026-12-10 00:00 UTC", got["sub"])
         self.assertIn('<a href="./data.json">data.json</a>', got["foot"])
 
@@ -1180,8 +1206,8 @@ def author_data():
             "prs": prs, "authors": g.authors(prs, NOW)}
 
 
-AUTHOR_COUNTS = ("open", "drafts", "noHumanReview", "changesRequested", "approvedByMaintainer", "failing", "conflicts",
-                 "failingOrConflict")
+AUTHOR_COUNTS = ("open", "waitingOnAuthor", "waitingOnReviewer", "needsFirstReview", "waitingOnMerge", "drafts", "failing",
+                 "conflicts", "failingOrConflict")
 
 
 class AuthorsTest(unittest.TestCase):
@@ -1189,8 +1215,10 @@ class AuthorsTest(unittest.TestCase):
         a = {x["login"]: x for x in author_data()["authors"]}
         # Most open PRs first, then login (case-insensitive): alice 3, carol 2, then bob, Dave, valkeyrie-ops.
         self.assertEqual([x["login"] for x in author_data()["authors"]], ["alice", "carol", "bob", "Dave", "valkeyrie-ops"])
-        want = {"alice": (3, 1, 1, 1, 0, 2, 1, 2), "bob": (1, 0, 0, 0, 1, 0, 1, 1), "carol": (2, 1, 0, 0, 0, 0, 0, 0),
-                "Dave": (1, 0, 0, 0, 0, 0, 0, 0), "valkeyrie-ops": (1, 0, 1, 0, 0, 0, 0, 0)}
+        # alice: #1 needs first review, #2 waiting on reviewer (fp1 requested changes, then the head commit), #3 draft. bob: mt1 approved, merge.
+        # carol: fp1 approved (reviewer) and a draft. Dave: zed commented, author silent. valkeyrie-ops: no review.
+        want = {"alice": (3, 0, 1, 1, 0, 1, 2, 1, 2), "bob": (1, 0, 0, 0, 1, 0, 0, 1, 1), "carol": (2, 0, 1, 0, 0, 1, 0, 0, 0),
+                "Dave": (1, 1, 0, 0, 0, 0, 0, 0, 0), "valkeyrie-ops": (1, 0, 0, 1, 0, 0, 0, 0, 0)}
         self.assertEqual({k: tuple(a[k][f] for f in AUTHOR_COUNTS) for k in a}, want)
         self.assertEqual(a["valkeyrie-ops"]["kind"], "bot")
         self.assertEqual(a["alice"]["kind"], "user")
@@ -1205,12 +1233,14 @@ class AuthorsTest(unittest.TestCase):
         prs = {p["number"]: p for p in d["prs"]}
         for a in d["authors"]:
             ps = [prs[n] for n in a["prs"]]
-            groups = [{p["number"] for p in ps if p["draft"]},
-                      {p["number"] for p in ps if not p["draft"] and not p["humanReviewed"]},
-                      {p["number"] for p in ps if p["stage"] == "changes"},
-                      {p["number"] for p in ps if p["stage"] == "approved"}]
+            groups = [{p["number"] for p in ps if p["stage"] == k} for k in g.STAGES]
             self.assertEqual(sum(map(len, groups)), len(set().union(*groups)), a["login"])
-            self.assertLessEqual(len(set().union(*groups)), a["open"])
+            # The five turns add up to the author's open PRs.
+            self.assertEqual(len(set().union(*groups)), a["open"])
+            self.assertEqual(a["waitingOnAuthor"] + a["waitingOnReviewer"] + a["needsFirstReview"] + a["waitingOnMerge"]
+                             + a["drafts"], a["open"])
+            # Needs first review is exactly the no-human-review rule.
+            self.assertEqual(a["needsFirstReview"], sum(1 for p in ps if not p["draft"] and not p["humanReviewed"]))
             self.assertEqual(a["failingOrConflict"],
                              len({p["number"] for p in ps if p["checks"] == "fail" or p["conflict"]}))
         # Every PR is under exactly one author, so the authors' open PRs add up to the open count.
@@ -1232,8 +1262,8 @@ class AuthorsTest(unittest.TestCase):
     def test_authors_page(self):
         heads = re.findall(r'<div( class="num")? data-k="(\w+)"><button type="button">([^<]+)</button>',
                            read_src("authors.html"))
-        self.assertEqual([h[2] for h in heads], ["Author", "Open PRs", "Drafts", "No human review (non-draft)",
-                                                 "Changes requested", "Approved by maintainer", "Failing / conflicted",
+        self.assertEqual([h[2] for h in heads], ["Author", "Open PRs", "Waiting on author", "Waiting on reviewer",
+                                                 "Needs first review", "Waiting on merge", "Drafts", "Failing / conflicted",
                                                  "Oldest", "Median age"])
         data = {k: author_data()[k] for k in g.SITE_PAGES[2][2]}
         body = r"""
@@ -1242,6 +1272,11 @@ const out = {initial: who(), count: FAKE.els.count.textContent, html: FAKE.els.a
 FAKE.click("Oldest"); out.oldest = who();
 FAKE.click("Author"); out.az = who(); FAKE.click("Author"); out.za = who();
 FAKE.els.q.value = "ALI"; drawAuthors(); out.filtered = who(); out.fcount = FAKE.els.count.textContent;
+FAKE.els.q.value = ""; FAKE.els.fStage.value = "author"; drawAuthors(); out.turn = who();
+out.turnRows = [...FAKE.els.authorRows.innerHTML.matchAll(/>#(\d+)</g)].map(m => +m[1]);
+FAKE.els.fStage.value = ""; FAKE.els.fTag.value = "maintainer"; drawAuthors(); out.tag = who();
+FAKE.els.fTag.value = "none"; drawAuthors(); out.none = who();
+FAKE.els.fTag.value = ""; FAKE.click("Waiting on author"); out.byAuthorTurn = who();
 console.log(JSON.stringify(out));"""
         got = run_page("authors.html", data, body, pre=f"globalThis.HEADS = {json.dumps(heads)};\n")
         self.assertEqual(got["initial"], ["alice", "carol", "bob", "Dave", "valkeyrie-ops"])
@@ -1250,18 +1285,24 @@ console.log(JSON.stringify(out));"""
         self.assertEqual(got["az"], ["alice", "bob", "carol", "Dave", "valkeyrie-ops"])
         self.assertEqual(got["za"], got["az"][::-1])
         self.assertEqual((got["filtered"], got["fcount"]), (["alice"], "1 of 5 authors"))
+        # The turn and tag filters keep only matching PRs, and only authors who have one.
+        self.assertEqual((got["turn"], got["turnRows"]), (["Dave"], [7]))
+        self.assertEqual(got["tag"], ["bob"])
+        self.assertEqual(got["none"], ["valkeyrie-ops", "Dave", "carol", "alice"])  # still sorted Z to A by Author
+        # Sorting on a turn column: most waiting on author first, then open PRs, then login.
+        self.assertEqual(got["byAuthorTurn"], ["Dave", "alice", "carol", "bob", "valkeyrie-ops"])
         # One expandable row per author; its summary numbers in the header order.
         rows = got["html"].split('<details class="person">')[1:]
         stats = [re.findall(r"<b>([^<]*)</b>", r) for r in rows]
-        self.assertEqual(stats[0], ["3", "1", "1", "1", "0", "2", "39d", "2d"])  # alice
-        # Expanded: PR | Title | Age | Idle | Reviewers | Checks | Stage, cells from prCells, no Author column.
+        self.assertEqual(stats[0], ["3", "0", "1", "1", "0", "1", "2", "39d", "2d"])  # alice
+        # Expanded: PR | Title | Age | Idle | Reviewers | Checks | Status, cells from prCells, no Author column.
         self.assertEqual(re.findall(r'<th(?: class="num")?>([^<]*)</th>', rows[0]),
-                         ["PR", "Title", "Age", "Idle", "Reviewers", "Checks", "Stage"])
+                         ["PR", "Title", "Age", "Idle", "Reviewers", "Checks", "Status"])
         alice_rows = rows[0].split("<tbody>")[1].split("<tr>")[1:]
         self.assertEqual([re.search(r">#(\d+)<", r).group(1) for r in alice_rows], ["1", "3", "2"])
         self.assertEqual([r.count("<td") for r in alice_rows], [7, 7, 7])
         self.assertNotIn("https://github.com/alice", rows[0].split("<tbody>")[1])  # no Author cell
-        for want in ("fp1: changes requested", "CI failing", "merge conflict", '<span class="pill bad">Changes requested</span>'):
+        for want in ("fp1: changes requested", "CI failing", "merge conflict", '<span class="pill info" title="The author answered'):
             self.assertIn(want, alice_rows[2])
         # A user links to their PRs on GitHub and their profile; the bot gets neither, as in the Author column.
         self.assertIn("author%3Aalice", rows[0])
@@ -1295,21 +1336,243 @@ console.log(JSON.stringify(out));"""
 
     def test_authors_page_labels(self):
         src = read_src("authors.html")
-        for label in ("<dt>Open PRs</dt>", "<dt>Drafts</dt>", "<dt>No human review (non-draft)</dt>",
-                      "<dt>Changes requested</dt>", "<dt>Approved by maintainer</dt>", "<dt>Failing / conflicted</dt>",
+        for label in ("<dt>Open PRs</dt>", "<dt>Waiting on author</dt>", "<dt>Waiting on reviewer</dt>",
+                      "<dt>Needs first review</dt>", "<dt>Waiting on merge</dt>", "<dt>Drafts</dt>", "<dt>Failing / conflicted</dt>",
                       "<dt>Overlaps</dt>", "<dt>Oldest / median age</dt>", "<dt>Expanded rows</dt>", "<dt>Durations</dt>",
-                      "<dt>Bots</dt>", "a PR with both counts once",
-                      "Failing / conflicted can overlap any of the others, drafts included.",
+                      "<dt>Bots</dt>", "<dt>Status</dt>", "a PR with both counts once",
+                      "they never overlap and add up to Open PRs. Failing / conflicted can overlap any of them, drafts included.",
                       "${c.pr}${c.title}${c.age}${c.idle}<td>${reviewerCell(p)}</td>${c.checks}${c.stage}"):
             self.assertIn(label, src)
         self.assertNotIn("${c.author}", src)
         self.assertNotIn('<td class="', src)  # every cell comes from the shared helpers
+        for old in ("Changes requested", "Approved by maintainer", "Ready to review", "Ready for maintainer", "noHumanReview"):
+            self.assertNotIn(old, src)
+
+def say(who, at):
+    """A plain PR comment by a user."""
+    return {"author": user(who), "authorAssociation": "NONE", "body": "x", "createdAt": at}
+
+
+D = lambda day, hh="00": f"2026-11-{day:02d}T{hh}:00:00Z"
+
+
+class TurnTest(unittest.TestCase):
+    """The Status column: one turn per PR (rule order draft, merge, author, first, reviewer) and the approval tags."""
+
+    def turn(self, pools_known=True, fp=FP, mt=MT, **kw):
+        p = g.shape(node(**kw), fp, mt, NOW, pools_known=pools_known)
+        return p["stage"], p["approvals"]
+
+    def test_rules_and_tags(self):
+        rv = lambda who, st, day: review(user(who), st, D(day))
+        merge_head = dict(committed=D(6), parents=2, recent=[(D(1), "alice", 1), (D(6), "alice", 2)])
+        cases = [
+            ("maintainer approval current", dict(reviews=[rv("mt1", "APPROVED", 5)]), ("merge", ["maintainer"])),
+            ("first-pass approval only", dict(reviews=[rv("fp1", "APPROVED", 5)]), ("reviewer", ["first-pass"])),
+            ("first-pass approval, newer comment by another, author silent",
+             dict(reviews=[rv("fp1", "APPROVED", 5), rv("mt1", "COMMENTED", 6)]), ("author", ["first-pass"])),
+            ("approval then a non-merge commit", dict(reviews=[rv("fp1", "APPROVED", 5)], committed=D(6)), ("reviewer", [])),
+            ("approval then only a base-branch merge", dict(reviews=[rv("mt1", "APPROVED", 5)], **merge_head),
+             ("merge", ["maintainer"])),
+            ("approval plus a standing change request, author active since",
+             dict(reviews=[rv("fp1", "CHANGES_REQUESTED", 4), rv("mt1", "APPROVED", 5)], comments=[say("alice", D(6))]),
+             ("reviewer", ["maintainer"])),
+            ("bot review only", dict(reviews=[review(bot("coderabbitai"), "CHANGES_REQUESTED", D(5))]), ("first", [])),
+            ("the author's own comments and reviews do not count",
+             dict(reviews=[rv("alice", "COMMENTED", 5)], comments=[say("alice", D(6))]), ("first", [])),
+            ("dismissed review only", dict(reviews=[rv("mt1", "DISMISSED", 5)]), ("reviewer", [])),
+            # The lead's 17:16 ruling: a maintainer approval later than the feedback means the PR is accepted as it stands.
+            ("maintainer approval later than another's comment, author silent",
+             dict(reviews=[rv("fp1", "COMMENTED", 4), rv("mt1", "APPROVED", 5)]), ("merge", ["maintainer"])),
+            ("comment later than the maintainer approval, author silent",
+             dict(reviews=[rv("mt1", "APPROVED", 5), rv("fp1", "COMMENTED", 6)]), ("author", ["maintainer"])),
+            ("first-pass approval later than another's comment, author silent",
+             dict(reviews=[rv("mt1", "COMMENTED", 4), rv("fp1", "APPROVED", 5)]), ("author", ["first-pass"])),
+            ("a standing change request blocks merge whatever its date",
+             dict(reviews=[rv("fp1", "CHANGES_REQUESTED", 4), rv("mt1", "APPROVED", 5)]), ("author", ["maintainer"])),
+            # Nearby inputs.
+            ("reviewer commented, later approved", dict(reviews=[rv("fp1", "COMMENTED", 3), rv("fp1", "APPROVED", 5)]),
+             ("reviewer", ["first-pass"])),
+            ("approval after the last commit by a reviewer who earlier requested changes",
+             dict(reviews=[rv("mt1", "CHANGES_REQUESTED", 3), rv("mt1", "APPROVED", 5)], committed=D(4)),
+             ("merge", ["maintainer"])),
+            ("commit with no linked GitHub user after the approval",
+             dict(reviews=[rv("mt1", "APPROVED", 5)], committed=D(6), recent=[(D(6), None, 1)]), ("reviewer", [])),
+            ("one real commit among base-branch merges after the approval",
+             dict(reviews=[rv("mt1", "APPROVED", 5)], committed=D(8), parents=2,
+                  recent=[(D(6), "alice", 2), (D(7), "alice", 1), (D(8), "alice", 2)]), ("reviewer", [])),
+            ("feedback from a reviewer outside the pools, author silent", dict(reviews=[rv("zed", "COMMENTED", 5)]),
+             ("author", [])),
+            ("author comment but no commit after the feedback",
+             dict(reviews=[rv("mt1", "CHANGES_REQUESTED", 5)], comments=[say("alice", D(6))]), ("reviewer", [])),
+            ("author review reply after the feedback",
+             dict(reviews=[rv("zed", "COMMENTED", 5), rv("alice", "COMMENTED", 6)]), ("reviewer", [])),
+            ("two maintainers: the latest current approval is later than the feedback",
+             dict(reviews=[rv("mt1", "APPROVED", 5), rv("fp1", "COMMENTED", 6), rv("mt2", "APPROVED", 7)]),
+             ("merge", ["maintainer", "first-pass"][:1])),
+            ("feedback at the same second as the maintainer approval is not later",
+             dict(reviews=[rv("fp1", "COMMENTED", 5), rv("mt1", "APPROVED", 5)]), ("merge", ["maintainer"])),
+            ("another reviewer's comment after the author's answer", dict(
+                reviews=[rv("mt1", "CHANGES_REQUESTED", 4), rv("fp1", "COMMENTED", 7)], comments=[say("alice", D(6))]),
+             ("author", [])),
+            ("approval tags from both pools and outside", dict(
+                reviews=[rv("zed", "APPROVED", 5), rv("fp1", "APPROVED", 5), rv("mt1", "APPROVED", 5)]),
+             ("merge", ["maintainer", "first-pass", "reviewer"])),
+            ("draft with a current maintainer approval", dict(draft=True, reviews=[rv("mt1", "APPROVED", 5)]),
+             ("draft", ["maintainer"])),
+        ]
+        for name, kw, want in cases:
+            self.assertEqual(self.turn(**kw), want, name)
+
+    def test_pools_unavailable(self):
+        # Without the pools file every current approval is a plain reviewer's, even one named by an auto-assign comment.
+        kw = dict(reviews=[review(user("mt1"), "APPROVED", D(5))], comments=[auto_comment(mt="mt1")])
+        self.assertEqual(self.turn(pools_known=False, fp=set(), mt=set(), **kw), ("reviewer", ["reviewer"]))
+        self.assertEqual(self.turn(fp=set(), mt=set(), **kw), ("merge", ["maintainer"]))
+        orig = g.fetch_pools, g.fetch_prs
+        g.fetch_pools, g.fetch_prs = (lambda *a: None), (lambda *a: [node(**kw)])
+        try:
+            with redirect_stderr(io.StringIO()):
+                data = g.build("t", "o", "r", NOW)
+        finally:
+            g.fetch_pools, g.fetch_prs = orig
+        self.assertEqual((data["poolsMissing"], data["prs"][0]["stage"], data["prs"][0]["approvals"]),
+                         (True, "reviewer", ["reviewer"]))
+        self.assertIn("every current approval shows as &check; reviewer", read_src("reviewers.html"))
+
+    def test_stale_approval_on_the_reviewer_row(self):
+        p = g.shape(node(reviews=[review(user("fp1"), "APPROVED", D(5))], committed=D(6)), FP, MT, NOW)
+        r = p["reviewers"][0]
+        self.assertEqual((r["status"], r["staleApproval"], r["approvalTag"]), ("Approved", True, None))
+        row = g.people([p], sorted(FP), sorted(MT))[0]["prs"][0]
+        self.assertEqual((row["staleApproval"], row["approvalTag"]), (True, None))
+
+    def test_turns_add_up_and_tag_counts(self):
+        rv = lambda who, st: review(user(who), st, D(5))
+        prs = [g.shape(node(number=n, **kw), FP, MT, NOW) for n, kw in enumerate([
+            dict(reviews=[rv("mt1", "APPROVED"), rv("fp1", "APPROVED")]), dict(reviews=[rv("fp1", "APPROVED")]),
+            dict(reviews=[rv("zed", "APPROVED")]), dict(draft=True), dict()], 1)]
+        s = g.summarize(prs, NOW)
+        self.assertEqual(s["stages"], {"draft": 1, "merge": 1, "author": 0, "first": 1, "reviewer": 2})
+        self.assertEqual(sum(s["stages"].values()), s["open"])
+        self.assertEqual(s["approvalTags"], {"maintainer": 1, "first-pass": 2, "reviewer": 1})
+        self.assertEqual((s["approvalTagsFirstPassOrReviewer"], s["approvalTagsMaintainerAndOther"]), (3, 1))
+        self.assertEqual(s["stages"]["first"], s["noHumanReview"])
+
+    @needs_node
+    def test_status_filter_and_sort_on_reviewers_page(self):
+        rv = lambda who, st: review(user(who), st, D(5))
+        prs = [g.shape(node(number=n, **kw), FP, MT, NOW) for n, kw in enumerate([
+            dict(reviews=[rv("fp1", "APPROVED")]), dict(reviews=[rv("mt1", "APPROVED")]), dict(),
+            dict(reviews=[rv("zed", "COMMENTED")]), dict(draft=True), dict(reviews=[rv("zed", "APPROVED")])], 1)]
+        data = {"repo": "o/r", "poolsMissing": False, "generatedAt": "x", "generatedAtIso": GEN_ISO, "stageLabels": g.STAGES,
+                "summary": g.summarize(prs, NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
+        heads = re.findall(r'<th( class="num")? data-k="(\w+)"><button type="button">([^<]+)</button>',
+                           read_src("reviewers.html"))
+        body = r"""
+const nums = () => [...FAKE.tbody.innerHTML.matchAll(/>#(\d+)</g)].map(m => +m[1]);
+const out = {};
+FAKE.click("Status"); out.asc = nums(); FAKE.click("Status"); out.desc = nums();
+FAKE.els.fStage.value = "reviewer"; render(); out.reviewer = nums();
+FAKE.els.fStage.value = ""; FAKE.els.fTag.value = "first-pass"; render(); out.fp = nums();
+FAKE.els.fTag.value = "none"; render(); out.none = nums(); out.count = FAKE.els.count.textContent;
+out.stageOpts = FAKE.els.fStage.innerHTML; out.tagOpts = FAKE.els.fTag.innerHTML;
+console.log(JSON.stringify(out));"""
+        got = run_page("reviewers.html", data, body, pre=f"globalThis.HEADS = {json.dumps(heads)};\n")
+        # Rule order (draft, merge, author, first, reviewer); within a turn the strongest tag first, then PR number.
+        self.assertEqual(got["asc"], [5, 2, 4, 3, 1, 6])
+        self.assertEqual(got["desc"], [6, 1, 3, 4, 2, 5])
+        self.assertEqual(sorted(got["reviewer"]), [1, 6])
+        self.assertEqual(got["fp"], [1])
+        self.assertEqual((sorted(got["none"]), got["count"]), ([3, 4, 5], "3 of 6 PRs"))
+        self.assertEqual(re.findall(r">([^<]+)</option>", got["stageOpts"]), list(g.STAGES.values()))
+        self.assertEqual(re.findall(r">([^<]+)</option>", got["tagOpts"]), ["\u2713 maintainer", "\u2713 first pass",
+                                                                           "\u2713 reviewer"])
+
+
+class StarTest(unittest.TestCase):
+    """The star on a reviewer's own pill: the PR author was active after that reviewer's latest review."""
+
+    def row(self, login="fp1", **kw):
+        p = g.shape(node(**kw), FP, MT, NOW)
+        return next(r for r in p["reviewers"] if r["login"] == login), p
+
+    def star(self, **kw):
+        r, _ = self.row(**kw)
+        return r["newAuthorActivity"], r["newAuthorActivityKind"], r["newAuthorActivityAt"]
+
+    def test_cases(self):
+        rv = lambda who, st, day: review(user(who), st, D(day))
+        merge_only = dict(committed=D(6), parents=2, recent=[(D(1), "alice", 1), (D(6), "alice", 2)])
+        cases = [
+            ("author commit after the review", dict(reviews=[rv("fp1", "COMMENTED", 5)], committed=D(6)),
+             (True, "commit", D(6))),
+            ("only a base-branch merge after the review", dict(reviews=[rv("fp1", "COMMENTED", 5)], **merge_only),
+             (False, None, None)),
+            ("author comment after the review", dict(reviews=[rv("fp1", "CHANGES_REQUESTED", 5)], comments=[say("alice", D(7))]),
+             (True, "comment", D(7))),
+            ("author review reply after the review",
+             dict(reviews=[rv("fp1", "COMMENTED", 5), rv("alice", "COMMENTED", 7)]), (True, "review", D(7))),
+            ("another reviewer's comment after the review",
+             dict(reviews=[rv("fp1", "COMMENTED", 5), rv("mt1", "COMMENTED", 7)], comments=[say("mt1", D(7))]),
+             (False, None, None)),
+            ("no review yet", dict(requested=[user("fp1")], committed=D(6)), (False, None, None)),
+            ("draft", dict(draft=True, reviews=[rv("fp1", "COMMENTED", 5)], committed=D(6)), (False, None, None)),
+            ("dismissed review", dict(reviews=[rv("fp1", "DISMISSED", 5)], committed=D(6)), (False, None, None)),
+            # Nearby inputs.
+            ("reviewed twice, author activity only between the two",
+             dict(reviews=[rv("fp1", "COMMENTED", 3), rv("fp1", "COMMENTED", 5)], comments=[say("alice", D(4))]),
+             (False, None, None)),
+            ("author activity at the same second as the review",
+             dict(reviews=[rv("fp1", "COMMENTED", 5)], comments=[say("alice", D(5))]), (False, None, None)),
+            ("a commit by someone other than the author after the review",
+             dict(reviews=[rv("fp1", "COMMENTED", 5)], committed=D(6), recent=[(D(6), "bob", 1)]), (False, None, None)),
+            ("a commit with no linked GitHub user counts as the author's",
+             dict(reviews=[rv("fp1", "COMMENTED", 5)], committed=D(6), recent=[(D(6), None, 1)]), (True, "commit", D(6))),
+        ]
+        for name, kw, want in cases:
+            self.assertEqual(self.star(**kw), want, name)
+
+    def test_approval_then_author_commit(self):
+        r, p = self.row(reviews=[review(user("fp1"), "APPROVED", D(5))], committed=D(6))
+        self.assertEqual((r["newAuthorActivity"], r["staleApproval"], p["approvals"]), (True, True, []))
+
+    def test_both_kinds_name_the_latest_and_the_other(self):
+        r, p = self.row(reviews=[review(user("fp1"), "COMMENTED", D(5))], committed=D(6),
+                        comments=[say("alice", D(7)), say("alice", D(8))])
+        self.assertEqual((r["newAuthorActivityKind"], r["newAuthorActivityAt"], r["newAuthorActivityAlso"]),
+                         ("comment", D(8), [["commit", D(6)]]))
+        row = g.people([p], sorted(FP), sorted(MT))[0]["prs"][0]
+        self.assertEqual({k: row[k] for k in ("newAuthorActivity", "newAuthorActivityKind", "newAuthorActivityAt")},
+                         {"newAuthorActivity": True, "newAuthorActivityKind": "comment", "newAuthorActivityAt": D(8)})
+
+    @needs_node
+    def test_star_only_in_the_reviewers_own_column(self):
+        _, p = self.row(reviews=[review(user("fp1"), "COMMENTED", "2026-12-08T00:00:00Z")],
+                        committed="2026-12-09T19:00:00Z", comments=[say("alice", "2026-12-09T22:00:00Z")])
+        _, q = self.row(number=2, reviews=[review(user("fp1"), "COMMENTED", "2026-12-08T00:00:00Z")])
+        rows = {pr["number"]: g.people([pr], sorted(FP), sorted(MT))[0]["prs"][0] for pr in (p, q)}
+        js = js_prefix() + _page_js(LAYOUT_FNS) + f"""
+const p = {json.dumps(p)}, rows = {json.dumps(rows)};
+console.log(JSON.stringify([theirReviewCell(rows[1]), theirReviewCell(rows[2]), reviewerCell(p), prCells(p).stage]));"""
+        got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        star = re.findall(r'<span class="star" role="img" aria-label="([^"]*)" title="([^"]*)">\u2605</span>', got[0])
+        self.assertEqual(star, [("new author activity since this review",
+                                 "author commented 2h ago, after your review; also pushed 5h ago")])
+        # The pill and its star stay on one line.
+        self.assertRegex(got[0], r'^<td><span class="nowrap"><span class="pill info"[^>]*>commented</span><span class="star"')
+        self.assertNotIn("star", got[1])
+        self.assertNotIn("\u2605", got[2] + got[3])  # not in Other reviewers / Reviewers, not in Status
+        for name in ("authors.html", "main.html", "shared.js"):
+            self.assertNotIn("starCell", read_src(name))
+        self.assertIn("<dt>&#9733; (star)</dt>", read_src("reviewers.html"))
+
 
 OLD_ROOT_IDS = ("ago", "cards", "count", "fChecks", "fDraft", "fStage", "foot", "idle", "idleNote", "people", "poolsNote",
                 "prs", "q", "stageNote", "stages", "stale", "sub")  # every id on the reviewers page at 158b7d0, then at /
 
 # The main page's card sentence for the authors page: exactly that page's column headings.
-AUTHORS_CARD_TERMS = ("Drafts", "No human review (non-draft)", "Changes requested", "Approved by maintainer",
+AUTHORS_CARD_TERMS = ("Waiting on author", "Waiting on reviewer", "Needs first review", "Waiting on merge", "Drafts",
                       "Failing / conflicted")
 
 
@@ -1430,27 +1693,40 @@ class RenderTest(unittest.TestCase):
                       "plus their own review and the other reviewers. Hover the review pill for dates.",
                       "over awaiting, requested-now, non-draft PRs with a known date.",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action",
-                      "Within each panel, categories do not overlap: every PR is in one stage and one idle range."):
+                      "<h3>PRs by whose turn</h3>", "Each open PR has exactly one turn", "<dt>Status</dt>",
+                      '<button type="button">Status</button>', "No current approval", "Any turn"):
             self.assertIn(label, page)
         for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
-                    "Next move", "On the PR", "No action", "rounded down", "how long they have waited", "5h", "Waiting", "(d)", "no later request listed", "d1(", "dd(", "toFixed", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
+                    "Next move", "On the PR", "No action", "rounded down", "how long they have waited", "5h", "(d)", "no later request listed", "d1(", "dd(", "toFixed", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
                     "nothing more asked of them", '"Review dismissed" + ago(', 'stage and idle panels below do not overlap',
-                    '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>", "whose move it is"):
+                    '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>", "whose move it is",
+                    "Ready to review", "Ready for maintainer", "Approved by maintainer", "Any stage", "PRs by stage"):
             self.assertNotIn(old, page)
+        self.assertNotRegex(page, r"Waiting(?! on)")  # the removed Waiting column; the turn labels say "Waiting on"
 
     @needs_node
-    def test_approved_stage_label(self):
-        self.assertEqual(g.STAGES["approved"], "Approved by maintainer")
+    def test_status_cell(self):
+        self.assertEqual(list(g.STAGES), ["draft", "merge", "author", "first", "reviewer"])  # rule order
+        self.assertEqual(list(g.STAGES.values()), ["Draft", "Waiting on merge", "Waiting on author", "Needs first review",
+                                                   "Waiting on reviewer"])
         page = reviewers_src()
-        self.assertIn('[S.stages.approved, "approved by maintainer"]', page)  # the card
-        self.assertIn("${esc(L[p.stage])}", page)  # the stage pill reads the label from stageLabels
-        self.assertIn("Approved by maintainer (a maintainer-pool reviewer", page)
-        self.assertNotIn('[S.stages.approved, "approved"]', page)
-        # The stage pill in both tables comes from prCells -> stageCell with the generated label.
-        js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(("esc", "STAGE_CLASS", "stageCell"))
-        js += "\nconsole.log(stageCell({stage: 'approved'}));"
-        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(out, '<span class="pill ok">Approved by maintainer</span>')
+        self.assertIn("${esc(L[p.stage])}", page)  # the turn pill reads the label from stageLabels
+        js = f"const DATA = {json.dumps({'generatedAtIso': GEN_ISO})};\nconst L = {json.dumps(g.STAGES)};\n"
+        js += _page_js(("esc", "GEN", "since", "dur", "STAGE_CLASS", "STAGE_TIP", "TAG_ORDER", "TAG_LABEL", "TAG_WHO", "stageCell"))
+        p = {"stage": "merge", "approvals": ["first-pass", "maintainer"], "reviewers": [
+            {"login": "mt1", "approvalTag": "maintainer", "statusAt": "2026-12-08T00:00:00Z"},
+            {"login": "fp1", "approvalTag": "first-pass", "statusAt": "2026-12-09T20:00:00Z"},
+            {"login": "fp2", "approvalTag": None, "statusAt": "2026-12-01T00:00:00Z"}]}
+        js += f"\nconsole.log(JSON.stringify([stageCell({json.dumps(p)}), stageCell({{stage: 'first', approvals: [], reviewers: []}})]));"
+        got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        pills = re.findall(r'<span class="pill (\w+)" title="([^"]*)">([^<]*)</span>', got[0])
+        # One turn pill, then the tags in display order (maintainer first) whatever order the data lists them in.
+        self.assertEqual([(c, t) for c, _, t in pills], [("ok", "Waiting on merge"), ("ok", "\u2713 maintainer"),
+                                                         ("ok", "\u2713 first pass")])
+        self.assertEqual(pills[1][1], "Current approval (maintainer pool): mt1 approved 2d ago. No code change since.")
+        self.assertEqual(pills[2][1], "Current approval (first-pass pool): fp1 approved 4h ago. No code change since.")
+        self.assertEqual(got[0].count('class="pill'), 3)  # the stale fp2 approval gives no tag
+        self.assertEqual(re.findall(r">([^<]*)</span>", got[1]), ["Needs first review"])
 
     def test_real_template_has_one_placeholder(self):
         for template, _, _ in g.SITE_PAGES:

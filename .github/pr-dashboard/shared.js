@@ -9,15 +9,29 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const GEN = Date.parse(DATA.generatedAtIso);
 const since = ts => { const t = ts ? Date.parse(ts) : NaN; return Number.isNaN(t) ? null : (GEN - t) / 1000; };
 const dur = s => { if (s == null || Number.isNaN(s)) return "-"; const h = s / 3600; return h < 1 ? "<1h" : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(h / 24)}d`; };
-const STAGE_ORDER = ["draft", "review", "changes", "maintainer", "approved"];
-const STAGE_CLASS = {draft: "mute", review: "info", changes: "bad", maintainer: "warn", approved: "ok"};
+// The Status column: one turn pill (who acts next, data.json "stage"), then one tag per current approval.
+// STAGE_ORDER is the rule order; the first rule that applies gives the turn (README.md, "Status").
+const STAGE_ORDER = ["draft", "merge", "author", "first", "reviewer"];
+const STAGE_CLASS = {draft: "mute", author: "warn", first: "bad", merge: "ok", reviewer: "info"};
+const STAGE_TIP = {
+  draft: "The PR is a draft. The author acts next.",
+  author: "A reviewer's comment or change request is newer than the author's latest commit, comment or review (and, when a maintainer approved the current code, newer than that approval or a change request stands). The author acts next.",
+  first: "No human has reviewed this PR yet. Reviewers act next.",
+  merge: "A maintainer-pool reviewer approved the current code, no change request stands and no comment or change request is newer than that approval. Whoever merges acts next; CI and conflicts are in Checks.",
+  reviewer: "The author answered the feedback, the code changed after the approvals, or only a non-maintainer approved. Reviewers act next.",
+};
+// Approval tags (data.json "approvals"): a standing approval with no non-merge commit after it.
+const TAG_ORDER = ["maintainer", "first-pass", "reviewer"];
+const TAG_LABEL = {maintainer: "\u2713 maintainer", "first-pass": "\u2713 first pass", reviewer: "\u2713 reviewer"};
+const TAG_WHO = {maintainer: "maintainer pool", "first-pass": "first-pass pool", reviewer: "not in a pool"};
 const STATUS = {"Approved": ["ok", "approved"], "Changes requested": ["bad", "changes requested"], "Commented": ["info", "commented"], "Pending": ["mute", "not reviewed"]};
 const L = DATA.stageLabels;
 const prByNum = Object.fromEntries((DATA.prs || []).map(p => [p.number, p]));
 // A person's login: a link to their GitHub profile for a user, plain text for a bot or a deleted account.
 const person = (l, kind) => kind === "user" ? `<a href="https://github.com/${encodeURIComponent(l)}">${esc(l)}</a>` : esc(l);
-// "1 PR" / "N PRs".
+// "1 PR" / "N PRs", and the verb that agrees with it.
 const nPRs = n => `${n} ${n === 1 ? "PR" : "PRs"}`;
+const nPRsHave = n => `${nPRs(n)} ${n === 1 ? "has" : "have"}`;
 const prLink = p => `<a href="${esc(p.url)}">#${p.number}</a>`;
 
 const CHECKS = {
@@ -38,13 +52,21 @@ function checksCell(p) {
   else if (p.mergeable === "UNKNOWN") h += `<span class="pill mute" title="GitHub has not finished checking whether this PR merges cleanly">merge check pending</span>`;
   return h;
 }
-const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(L[p.stage])}</span>`;
+function stageCell(p) {
+  const tags = TAG_ORDER.filter(k => p.approvals.includes(k)).map(k => {
+    const who = p.reviewers.filter(r => r.approvalTag === k).map(r => `${r.login} approved ${dur(since(r.statusAt))} ago`);
+    return `<span class="pill ok" title="${esc(`Current approval (${TAG_WHO[k]}): ${who.join("; ")}. No code change since.`)}">${TAG_LABEL[k]}</span>`;
+  });
+  return `<span class="pill ${STAGE_CLASS[p.stage]}" title="${esc(STAGE_TIP[p.stage])}">${esc(L[p.stage])}</span>` + tags.join("");
+}
 // Another reviewer's status, short; "re-requested" when GitHub asked them again after their latest review.
 const revLabel = r => (r.dismissed ? "dismissed" : STATUS[r.status][1]) + (r.reRequested ? ", re-requested" : "");
+// Tooltip note on an approval that a later non-merge commit made stale.
+const staleNote = r => r.staleApproval ? `, approved ${dur(since(r.statusAt))} ago, code changed since` : "";
 function reviewerCell(p, skip) {
   const rs = p.reviewers.filter(r => r.login !== skip);
   if (!rs.length) return `<span class="mute">none</span>`;
-  return rs.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${revLabel(r)}</span>`).join("");
+  return rs.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}${staleNote(r)}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${revLabel(r)}</span>`).join("");
 }
 // Cells shared by the All open PRs table, every per-reviewer table and every per-author table, so they cannot drift.
 const prCells = p => ({
@@ -84,17 +106,25 @@ const cards = [
   [S.open, "open PRs"],
   [dur(S.medianAgeSeconds), "median age"],
   [S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageSeconds)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
-  [S.noHumanReview, "no human review (non-draft)"],
+  [S.stages.first, "needs first review (no human review, non-draft)"],
   [S.failing, `failing CI (${S.failingAndConflict} also conflicted)`],
   [S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
   [S.drafts, "drafts"],
-  [S.stages.maintainer, "ready for maintainer"],
-  [S.stages.approved, "approved by maintainer"],
+  [S.stages.author, "waiting on author"],
+  [S.stages.reviewer, "waiting on reviewer"],
+  [S.stages.merge, "waiting on merge"],
+  [S.approvalTags.maintainer, "tag \u2713 maintainer (any turn)"],
+  [S.approvalTagsFirstPassOrReviewer, `tag \u2713 first pass or reviewer (any turn; ${S.approvalTagsMaintainerAndOther} also \u2713 maintainer)`],
   [dur(S.medianIdleHumanSeconds), "median idle (human)"],
 ];
-// pick: the indexes of the cards to show (default all).
-function drawCards(pick = cards.map((_, i) => i)) {
+// Said under the cards on every page that shows them.
+const CARDS_NOTE = `Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). `
+  + `Drafts, needs first review and the three "waiting on" cards are turns: they never overlap and add up to the ${nPRs(S.open).replace(/ /, " open ")}. `
+  + `The two \u2713 cards count approval tags, which a PR can have with any turn (for example waiting on reviewer and \u2713 first pass).`;
+// pick: the indexes of the cards to show (default all); note: the sentence under them.
+function drawCards(pick = cards.map((_, i) => i), note = CARDS_NOTE) {
   $("cards").innerHTML = pick.map(i => cards[i]).map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
+  $("cardsNote").textContent = note;
 }
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a
