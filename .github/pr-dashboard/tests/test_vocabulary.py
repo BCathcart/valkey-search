@@ -1,18 +1,13 @@
 """One vocabulary: the turn, approval-tag and backport-state keys the generators write are the keys the page scripts
 know. A turn, tag or state added on one side only fails here, naming the table that misses it."""
 
-import json
-import os
 import re
-import sys
 import unittest
-from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import helpers as h  # noqa: E402  (helpers puts the generators on sys.path)
+from helpers import needs_node, read_src, reviewers_page  # noqa: E402
 import backports as bp  # noqa: E402
 import generate as g  # noqa: E402
-import test_backports as tb  # noqa: E402
-from test_generate import needs_node, read_src, reviewers_page  # noqa: E402
 
 
 class VocabularyTest(unittest.TestCase):
@@ -39,9 +34,9 @@ class VocabularyTest(unittest.TestCase):
 
     @needs_node
     def test_backport_states(self):
-        with mock.patch.dict(bp.BOARDS, tb.TEST_BOARDS, clear=True):
-            data = bp.build(tb.raw_fixture(eligibility=tb.EL), tb.NOW, fetch=tb.fake_fetch)
-        got = tb.page_run(data, "console.log(JSON.stringify({order: STATE_ORDER, state: Object.keys(STATE),"
+        with h.boards_patch():
+            data = bp.build(h.raw_fixture(eligibility=h.EL), h.NOW, fetch=h.fake_fetch)
+        got = h.page_run(data, "console.log(JSON.stringify({order: STATE_ORDER, state: Object.keys(STATE),"
                                 " pill: Object.keys(STATE).filter(k => STATE[k].cls && STATE[k].pill && STATE[k].tip),"
                                 " name: Object.keys(STATE).filter(k => STATE[k].name), labels: [BOARD_MARKED, BOARD_DONE]}));")
         self.assertEqual(got["state"], list(bp.STATES), "STATE: one entry per backports.STATES, in its order")

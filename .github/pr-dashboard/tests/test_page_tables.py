@@ -1,17 +1,12 @@
 """Every table on the pages: the header has as many cells as a row, and the row that says nothing matches spans them
 all. A column added to a header but not to the row (or the other way round, or with the old colspan) fails here."""
 
-import json
-import os
 import re
-import sys
 import unittest
-from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import helpers as h  # noqa: E402  (helpers puts the generators on sys.path)
+from helpers import author_data, needs_node, read_src, reviewers_page, run_page  # noqa: E402
 import backports as bp  # noqa: E402
-import test_backports as tb  # noqa: E402
-from test_generate import author_data, needs_node, read_src, reviewers_page, run_page  # noqa: E402
 import generate as g  # noqa: E402
 
 
@@ -33,9 +28,9 @@ def static_table(template, table_id):
 
 
 def backports_data(**changes):
-    raw = tb.raw_fixture(**changes)
-    with mock.patch.dict(bp.BOARDS, tb.TEST_BOARDS, clear=True):
-        return bp.build(raw, tb.NOW, fetch=tb.fake_fetch)
+    raw = h.raw_fixture(**changes)
+    with h.boards_patch():
+        return bp.build(raw, h.NOW, fetch=h.fake_fetch)
 
 
 class TableShapeTest(unittest.TestCase):
@@ -67,7 +62,7 @@ class TableShapeTest(unittest.TestCase):
                 " recent: FAKE.els.recentTop.innerHTML};"
                 ' FAKE.els.q.value = "#999999"; render(); out.allNone = FAKE.els.allTbl.innerHTML;'
                 " out.relNone = FAKE.els['relTbl-1.3'].innerHTML; console.log(JSON.stringify(out));")
-        got = tb.page_run(backports_data(eligibility=tb.EL), body)
+        got = h.page_run(backports_data(eligibility=h.EL), body)
         for name in ("all", "rel"):
             self.assertShape(name, heads_in(got[name]), first_row(got[name]), first_row(got[name + "None"]))
         # Open sweep PRs and Recently backported: a static header, rows from the script.
@@ -76,11 +71,11 @@ class TableShapeTest(unittest.TestCase):
         self.assertShape("Open sweep PRs", open_heads, first_row("<tbody>" + got["open"]))
         self.assertShape("Recently backported", recent_heads, first_row("<tbody>" + got["recent"]))
         # Their empty rows: no open sweep, and no board read.
-        raw_none = tb.raw_fixture("HTTP 403")
+        raw_none = h.raw_fixture("HTTP 403")
         raw_none["sweeps"] = raw_none["sweeps"][:1]
-        with mock.patch.dict(bp.BOARDS, tb.TEST_BOARDS, clear=True):
-            d = bp.build(raw_none, tb.NOW, fetch=tb.fake_fetch)
-        got = tb.page_run(d, "console.log(JSON.stringify({open: FAKE.tbody.innerHTML, recent: FAKE.els.recentTop.innerHTML}));")
+        with h.boards_patch():
+            d = bp.build(raw_none, h.NOW, fetch=h.fake_fetch)
+        got = h.page_run(d, "console.log(JSON.stringify({open: FAKE.tbody.innerHTML, recent: FAKE.els.recentTop.innerHTML}));")
         self.assertEqual(first_row("<tbody>" + got["open"]), (1, open_heads), "Open sweep PRs: the empty row spans every column")
         self.assertEqual(first_row("<tbody>" + got["recent"]), (1, recent_heads),
                          "Recently backported: the empty row spans every column")
