@@ -222,8 +222,12 @@ def site_data():
 
 
 # A fake DOM with just what the page scripts touch: elements by id, the PR table's header cells and tbody.
+# An element has a box (offsetLeft 0, clientWidth 300, scrollLeft 0); its querySelector records the selector as `queried`
+# and answers a child 60 wide that starts at 400.
 FAKE_DOM = """globalThis.FAKE = (() => {
-  const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}, setAttribute() {}});
+  const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}, setAttribute() {},
+    offsetLeft: 0, clientWidth: 300, scrollLeft: 0,
+    querySelector(sel) { this.queried = sel; return {offsetLeft: 400, offsetWidth: 60}; }});
   const els = {}, tbody = el();
   // HEADS (optional, set before this): [[num, key, label]] header cells; FAKE.click(label) clicks one.
   const heads = (globalThis.HEADS || []).map(([num, k, label]) => { const h = {label, dataset: {k},

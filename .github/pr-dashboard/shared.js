@@ -91,11 +91,15 @@ const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Onl
 // Site navigation, the same on every page; current: the label of this page. A folder link opened from a local
 // folder (file://) shows a directory listing, so there the links name index.html.
 // In this order: Home, Review Tracking, Backport Tracking, Author View (the least important).
+// On a narrow screen the tabs scroll inside their bar (shared.css), so the current one is scrolled to the middle of the bar.
 const PAGES = [["", "Home"], ["reviewers/", "Review Tracking"], ["backports/", "Backport Tracking"], ["authors/", "Author View"]];
 const href = path => ROOT + path + (globalThis.location?.protocol === "file:" ? "index.html" : "");
 function siteNav(current) {
   $("nav").innerHTML = PAGES.map(([path, label]) =>
     `<a href="${href(path)}"${label === current ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+  // Not scrollIntoView: it also moves the keyboard's starting point, so Tab would skip the tabs before it.
+  const nav = $("nav"), cur = nav.querySelector('[aria-current="page"]');
+  if (cur) nav.scrollLeft = cur.offsetLeft - nav.offsetLeft - (nav.clientWidth - cur.offsetWidth) / 2;
 }
 
 // Freshness line: intro (HTML), then when the data was generated and how long ago, from GitHub's pull request data

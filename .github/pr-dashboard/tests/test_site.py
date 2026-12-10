@@ -78,6 +78,15 @@ class SiteTest(unittest.TestCase):
                                                                    ("backports/", "Backport Tracking"), ("authors/", "Author View"))])
                 self.assertEqual([n for _, cur, n in links if cur], [label])
 
+    @needs_node
+    def test_nav_centres_the_current_tab(self):
+        # At phone width the tabs scroll inside their bar; the bar starts with the current tab in its middle. It is set
+        # through scrollLeft, not scrollIntoView, which would also move where the Tab key starts (it skips the tabs before).
+        for template, (root, _) in self.PAGES.items():
+            got = run_page(template, site_data(), 'console.log(JSON.stringify([FAKE.els.nav.queried, FAKE.els.nav.scrollLeft]));', root=root)
+            self.assertEqual(got, ['[aria-current="page"]', 400 - (300 - 60) / 2])
+        self.assertNotIn("scrollIntoView", read_src("shared.js").replace("// Not scrollIntoView", ""))
+
     def test_asset_urls_carry_a_content_version(self):
         with tempfile.TemporaryDirectory() as here, tempfile.TemporaryDirectory() as out:
             for name in [t for t, _, _ in g.SITE_PAGES] + list(g.ASSETS):
