@@ -108,6 +108,8 @@ const httpsUrl = u => typeof u === "string" && u.startsWith("https://") ? u : nu
 const PER = DATA.perRelease;
 const anyBoard = DATA.releases.some(r => PER[r].boardRead);
 // The two board status values the bot acts on, as backports.MARKED_LABEL and DONE_LABEL spell them (a test ties them).
+// Done is also spelled in this script's display text (the table notes, the release summary labels, the Recently
+// backported text and tooltips), in BP_UNFINISHED (shared.js) and in main.html.
 const BOARD_MARKED = "To be backported", BOARD_DONE = "Done";
 const closedListings = r => r.listedIn.filter(x => x.state === "closed").map(x => "#" + x.number);
 // Every state of a pair (data.json rows[].state), in display order, as backports.STATES lists them:
