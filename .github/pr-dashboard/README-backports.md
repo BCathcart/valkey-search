@@ -97,7 +97,7 @@ The bot's formats may change. These log a warning and show a note at the top of 
 - Source PRs: title, author, state, merge time and base branch, from the board item or read by number.
 - Open sweep PRs: read by number with the reviewers page's PR query and shaped by its `shape()`, with the reviewer pools, so the Status cell (turn pill and approval tags) follows the same rules as on the reviewers page.
 - Default branch: one small query (`defaultBranchRef`).
-- Cost: the footer and `apiCalls` give the API requests of the run: 1 default branch, the sweep and revert searches (one per 50 results), one per 100 items of each board, one per 50 merged PRs in the window, one per 40 older tracked PRs, one per 40 source PRs not on a board, one per 40 open sweeps, and 1 REST read of the reviewer pools. On 2026-12-10: see `integration.md` of the integration step.
+- Cost: the footer and `apiCalls` give the API requests of the run: 1 default branch, the sweep and revert searches (one per 50 results), one per 100 items of each board, one per 50 merged PRs in the window, one per 40 older tracked PRs, one per 40 source PRs not on a board, one per 40 open sweeps, and 1 REST read of the reviewer pools. On 2026-12-10 a run made 22 calls with the boards and 17 without them (it made 16 before the merged-PR window replaced the `commenter:` search).
 
 ## Which pairs are tracked
 

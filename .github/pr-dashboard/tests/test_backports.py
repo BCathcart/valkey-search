@@ -646,6 +646,9 @@ class Join(unittest.TestCase):
             self.assertIn(words, main["card"])
             self.assertIn(f"{d['overview']['pairs']} (source PR, release) pairs tracked", main["links"])
             self.assertIn(d["generatedAt"], main["note"])
+            if not d["overview"]["anyBoardRead"]:
+                self.assertIn("the boards were not read, so the page cannot say which are backported", main["links"])
+                self.assertNotIn("not backported yet", main["links"])
 
     def test_c2_missing_or_malformed_backports_data(self):
         with tempfile.TemporaryDirectory() as out:

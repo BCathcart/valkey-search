@@ -48,7 +48,9 @@ const pairs = n => `${n} (source PR, release) ${n === 1 ? "pair" : "pairs"}`;
 const bpNumber = !BS ? null : BS.anyBoardRead ? [BS.unfinished, "not backported yet (card not Done)" + (BS.boardsRead ? "" : `; board${BS.unreadBoards.length > 1 ? "s" : ""} ${BS.unreadBoards.join(", ")} not read, so ${BS.unreadBoards.length > 1 ? "their" : "its"} pairs count here whatever their card says`)]
   : [BS.unfinished, "tracked (boards not read, so Done pairs are included)"];
 const bpText = !BS ? "Backport progress for each release branch. Its numbers were not available when this page was built."
-  : `Backport progress for each release branch: ${pairs(BS.pairs)} tracked across ${BS.releases} release branches, ${bpNumber[0]} ${bpNumber[1]}, ${nPRs(BS.openSweeps).replace("PR", "open sweep PR")}.`;
+  : `Backport progress for each release branch: ${pairs(BS.pairs)} tracked across ${BS.releases} release branches, `
+    + (BS.anyBoardRead ? `${bpNumber[0]} ${bpNumber[1]}` : "the boards were not read, so the page cannot say which are backported")
+    + `, ${nPRs(BS.openSweeps).replace("PR", "open sweep PR")}.`;
 // One card per dashboard: what the page answers.
 const LINKS = [
   ["reviewers/", "Reviewers", "Each human reviewer's queue: every PR they are on, how many await them (not approved by them), how long the requested ones have waited, and every open PR in one table with its status."],
