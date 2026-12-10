@@ -1,6 +1,8 @@
 """Tests for backports.py: sweep-body parsing, the state rules, and the page without the boards."""
 
+import json
 import os
+import subprocess
 import sys
 import unittest
 from datetime import datetime, timezone
@@ -66,6 +68,20 @@ class ParseBody(unittest.TestCase):
         rows = bp.parse_sweep_body(BODY)
         self.assertNotIn(9999, [r["number"] for sec in rows.values() for r in sec])
 
+    def test_format_problems(self):
+        def problems(body):
+            out = []
+            bp.parse_sweep_body(body, out)
+            return out
+        self.assertEqual(problems(BODY.replace("| not a pr | junk | x |\n", "")), [])
+        self.assertEqual(problems(""), [])
+        self.assertEqual(problems("## Applied\n\n| Source PR | Title | Detail |\n|---|---|---|\n"), [])  # empty section
+        self.assertEqual(problems("## Applied\n| :--- | --- | ---: |\n"), [])
+        self.assertTrue(any("unknown section" in p for p in problems("## Successful\n| #1 | t | d |")))
+        self.assertTrue(any("no Applied" in p for p in problems("some text, no tables")))
+        self.assertTrue(any("not understood" in p for p in problems("## Applied\n| PR 12 | t | d |")))
+        self.assertTrue(any("not understood" in p for p in problems(BODY)))  # the junk row
+
     def test_odd_bodies(self):
         for body in (None, "", "no tables at all", "## Applied\n\n| Source PR | Title | Detail |\n|---|---|---|\n"):
             self.assertEqual(bp.parse_sweep_body(body), {"applied": [], "skipped": [], "attention": []})
@@ -91,7 +107,19 @@ class Identify(unittest.TestCase):
         self.assertIsNone(bp.reverted_sweep(pr | {"baseRefName": "1.3"}))
 
 
+def cards(**by_number):
+    """{number: card} from number=status pairs, e.g. cards(n5="Done")."""
+    return {int(k[1:]): {"status": v, "at": "2026-12-01T00:00:00Z"} for k, v in by_number.items()}
+
+
+MERGED_SRC = {"state": "MERGED", "mergedAt": "2026-05-01T00:00:00Z", "baseRefName": "main"}
+
+
 class States(unittest.TestCase):
+    def st(self, sweeps, status, reverts=None, sources=None, suggested=None):
+        out = bp.classify(sweeps, reverts or {}, status, sources, suggested)
+        return {k: (v["state"], v["sweep"]) for k, v in out.items()}, out
+
     def test_rules(self):
         sweeps = [
             sweep(10, "1.2", "merged", "2026-06-01T00:00:00Z", applied=[1, 2]),
@@ -100,64 +128,160 @@ class States(unittest.TestCase):
             sweep(13, "1.2", "open", "2026-06-07T00:00:00Z", applied=[6, 2], attention=[7], skipped=[8]),
             sweep(14, "1.2", "merged", "2026-06-08T00:00:00Z", applied=[9]),
         ]
-        reverts = {11: {"number": 99}}
-        status = {"1.2": {20: "To be backported", 6: "To be backported", 5: "Done", 9: "Done", 3: None}}
-        st = bp.classify(sweeps, reverts, status)
-        got = {n: (v["state"], v["sweep"]) for (n, rel), v in st.items()}
-        self.assertEqual(got[1], ("backported", 10))
+        status = {"1.2": cards(n20="To be backported", n6="To be backported", n5="Done", n9="Done", n3="Todo")}
+        got, out = self.st(sweeps, status, reverts={11: {"number": 99}})
+        got = {n: v for (n, rel), v in got.items()}
+        self.assertEqual(got[1], ("merged", 10))       # merged sweep, card not Done: not backported
         self.assertEqual(got[2], ("open-sweep", 13))   # open sweep wins over an older merged one
         self.assertEqual(got[3], ("reverted", 11))
-        self.assertEqual(st[(3, "1.2")]["revert"], 99)
+        self.assertEqual(out[(3, "1.2")]["revert"], 99)
         self.assertEqual(got[4], ("closed", 12))
-        self.assertEqual(got[5], ("board-done", None))  # closed sweep, but the card says Done
+        self.assertEqual(got[5], ("backported", None))  # closed sweep, card Done
+        self.assertEqual(out[(5, "1.2")]["closedOnly"], [12])
         self.assertEqual(got[6], ("open-sweep", 13))
         self.assertEqual(got[7], ("attention", 13))
         self.assertEqual(got[8], ("skipped", 13))
         self.assertEqual(got[9], ("backported", 14))
+        self.assertIsNone(out[(9, "1.2")]["closedOnly"])
         self.assertEqual(got[20], ("waiting", None))
-        self.assertTrue(st[(6, "1.2")]["marked"])
-        self.assertFalse(st[(1, "1.2")]["marked"])
+        self.assertTrue(out[(6, "1.2")]["marked"])
+        self.assertFalse(out[(1, "1.2")]["marked"])
+
+    def test_done_beats_open_sweep(self):
+        # #568 on 1.1: Needs attention in the open sweep, card Done.
+        sweeps = [sweep(13, "1.1", "open", "2026-06-07T00:00:00Z", applied=[1], attention=[2], skipped=[3])]
+        got, _ = self.st(sweeps, {"1.1": cards(n1="Done", n2="Done", n3="Done")})
+        self.assertEqual({k[0]: v[0] for k, v in got.items()}, {1: "backported", 2: "backported", 3: "backported"})
+
+    def test_done_beats_reverted(self):
+        got, out = self.st([sweep(11, "1.2", "merged", "2026-06-05T00:00:00Z", applied=[3])],
+                           {"1.2": cards(n3="Done")}, reverts={11: {"number": 99}})
+        self.assertEqual(got[(3, "1.2")], ("backported", None))
+        self.assertIsNone(out[(3, "1.2")]["closedOnly"])  # it was in a merged sweep, not only a closed one
+
+    def test_unmerged_source(self):
+        # #1291 on 1.2: closed without merging, card "To be backported".
+        status = {"1.2": cards(n1="To be backported", n2="To be backported", n3="To be backported")}
+        sources = {1: {"state": "CLOSED", "mergedAt": None}, 2: {"state": "OPEN", "mergedAt": None}, 3: MERGED_SRC}
+        got, _ = self.st([], status, sources=sources)
+        self.assertEqual({k[0]: v[0] for k, v in got.items()}, {1: "not-merged", 2: "not-merged", 3: "waiting"})
+        # Source state unknown (not read): stays waiting rather than guessing.
+        got, _ = self.st([], {"1.2": cards(n4="To be backported")})
+        self.assertEqual(got[(4, "1.2")][0], "waiting")
+        # An unmerged source PR that a merged sweep lists keeps the sweep's word.
+        got, _ = self.st([sweep(5, "1.2", "merged", "2026-06-01T00:00:00Z", applied=[6])], {"1.2": {}},
+                         sources={6: {"state": "CLOSED", "mergedAt": None}})
+        self.assertEqual(got[(6, "1.2")][0], "merged")
+
+    def test_sweep_fix(self):
+        # #1672: merged into agent/backport/sweep/1.1, listed under Applied in open #1095, no card.
+        fix = {"state": "MERGED", "mergedAt": "2026-07-01T00:00:00Z", "baseRefName": "agent/backport/sweep/1.1"}
+        sweeps = [sweep(1095, "1.1", "open", "2026-06-02T00:00:00Z", applied=[1672, 631])]
+        got, _ = self.st(sweeps, {"1.1": cards(n631="To be backported")}, sources={1672: fix, 631: MERGED_SRC})
+        self.assertEqual(got[(1672, "1.1")], ("sweep-fix", 1095))
+        self.assertEqual(got[(631, "1.1")], ("open-sweep", 1095))
+        # Even with a Done card it is a fix to the sweep, not a backport.
+        got, _ = self.st(sweeps, {"1.1": cards(n1672="Done")}, sources={1672: fix})
+        self.assertEqual(got[(1672, "1.1")][0], "sweep-fix")
+
+    def test_suggestions(self):
+        sugg = {1: {"1.2"}, 2: {"1.2"}, 3: {"1.2"}, 4: {"1.2"}, 5: {"2.0"}, 6: {"1.2", "1.1"}}
+        status = {"1.2": cards(n2="To be backported", n3="Done", n4="In progress", n6="Done"), "1.1": {}}
+        got, out = self.st([], status, sources={n: MERGED_SRC for n in range(1, 7)}, suggested=sugg)
+        self.assertEqual(got[(1, "1.2")][0], "suggested")   # no card
+        self.assertEqual(got[(2, "1.2")][0], "waiting")     # card marked
+        self.assertEqual(got[(3, "1.2")][0], "backported")  # card Done
+        self.assertEqual(got[(4, "1.2")][0], "other-card")  # card in another status
+        self.assertEqual(got[(5, "2.0")][0], "suggested")   # no board for 2.0
+        self.assertFalse(out[(5, "2.0")]["boardRead"])
+        self.assertEqual(got[(6, "1.1")][0], "suggested")   # #1396: Done on one board, no card on another
+        self.assertEqual(got[(6, "1.2")][0], "backported")
+        self.assertTrue(out[(1, "1.2")]["suggested"])
+
+    def test_done_card_alone_is_not_tracked(self):
+        got, _ = self.st([], {"1.3": cards(n1="Done", n2="Todo")})
+        self.assertEqual(got, {})
 
     def test_two_releases_two_rows(self):
         sweeps = [sweep(1, "1.2", "open", "2026-06-01T00:00:00Z", applied=[5]),
                   sweep(2, "1.3", "merged", "2026-06-01T00:00:00Z", applied=[5])]
-        st = bp.classify(sweeps, {}, None)
-        self.assertEqual(st[(5, "1.2")]["state"], "open-sweep")
-        self.assertEqual(st[(5, "1.3")]["state"], "backported")
+        got, _ = self.st(sweeps, None)
+        self.assertEqual(got[(5, "1.2")][0], "open-sweep")
+        self.assertEqual(got[(5, "1.3")][0], "merged")
 
     def test_without_boards(self):
-        st = bp.classify([sweep(1, "1.2", "closed", "2026-06-01T00:00:00Z", applied=[5])], {}, None)
-        self.assertEqual(st[(5, "1.2")]["state"], "closed")
-        self.assertIsNone(st[(5, "1.2")]["marked"])
-        self.assertNotIn("waiting", {v["state"] for v in st.values()})
+        sweeps = [sweep(1, "1.2", "closed", "2026-06-01T00:00:00Z", applied=[5]),
+                  sweep(2, "1.2", "merged", "2026-06-02T00:00:00Z", applied=[6])]
+        got, out = self.st(sweeps, None, suggested={7: {"1.2"}})
+        self.assertEqual(got[(5, "1.2")][0], "closed")
+        self.assertEqual(got[(6, "1.2")][0], "merged")      # never "backported" without the board
+        self.assertEqual(got[(7, "1.2")][0], "suggested")
+        self.assertIsNone(out[(5, "1.2")]["marked"])
+        self.assertFalse({"waiting", "backported"} & {v[0] for v in got.values()})
 
     def test_reverted_then_carried_again(self):
         sweeps = [sweep(1, "1.2", "merged", "2026-06-01T00:00:00Z", applied=[5]),
                   sweep(2, "1.2", "merged", "2026-06-03T00:00:00Z", applied=[5])]
-        st = bp.classify(sweeps, {1: {"number": 3}}, None)
-        self.assertEqual((st[(5, "1.2")]["state"], st[(5, "1.2")]["sweep"]), ("backported", 2))
+        got, _ = self.st(sweeps, None, reverts={1: {"number": 3}})
+        self.assertEqual(got[(5, "1.2")], ("merged", 2))
 
 
-def raw_fixture(board_error=None):
+ELIG = "<!-- valkey-ci-agent:backport-eligibility -->\nThis PR looks eligible for backport to {}.\n\n> why\n\nA maintainer should confirm."
+BOT = {"__typename": "Bot", "login": "valkeyrie-ops"}
+
+
+class Eligibility(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(bp.parse_eligibility(ELIG.format("`1.3`")), ["1.3"])
+        self.assertEqual(bp.parse_eligibility(ELIG.format("`1.2`, `1.1` and `1.0`")), ["1.2", "1.1", "1.0"])
+        self.assertEqual(bp.parse_eligibility(ELIG.format("`1.2` and `1.0`")), ["1.2", "1.0"])
+        for bad in ("1.2", "`1.2`, `1.1`", "`1.2` or `1.0`", "`1.2` `1.0`"):
+            self.assertIsNone(bp.parse_eligibility(ELIG.format(bad)), bad)
+        self.assertIsNone(bp.parse_eligibility("text\n" + ELIG.format("`1.2`")))  # marker not first
+
+    def test_suggestions(self):
+        prs = [{"number": 1, "url": "https://x/1", "comments": {"totalCount": 2, "nodes": [
+                   {"author": BOT, "body": ELIG.format("`1.2`")},
+                   {"author": BOT, "body": ELIG.format("`1.1` and `1.0`")}]}},  # two comments: union
+               {"number": 2, "url": "https://x/2", "comments": {"totalCount": 1, "nodes": [
+                   {"author": {"__typename": "User", "login": "valkeyrie-ops-fan"}, "body": ELIG.format("`1.2`")}]}},
+               {"number": 3, "url": "https://x/3", "comments": {"totalCount": 1, "nodes": [
+                   {"author": BOT, "body": "<!-- valkey-ci-agent:backport-eligibility -->\nThis PR may be eligible for `1.2`."}]}},
+               {"number": 4, "url": "https://x/4", "comments": {"totalCount": 1, "nodes": [{"author": BOT, "body": "Sweep note"}]}},
+               {"number": 5, "url": "https://x/5", "comments": {"totalCount": 150, "nodes": [{"author": BOT, "body": "x"}]}}]
+        got, problems = bp.suggestions(prs)
+        self.assertEqual(got, {1: {"1.2", "1.1", "1.0"}})  # a person's marker comment does not count
+        self.assertEqual([p["number"] for p in problems], [3, 5])
+        self.assertIn("does not parse", problems[0]["problem"])
+
+
+def raw_fixture(board_error=None, board_items=None, eligibility=()):
     def pr(number, base, state, body, merged=None, closed=None, author="valkeyrie-ops"):
         return {"number": number, "title": f"[backport] Backport sweep for {base}", "url": f"https://x/{number}",
                 "state": state, "body": body, "createdAt": "2026-12-01T00:00:00Z", "mergedAt": merged,
                 "closedAt": closed, "headRefName": f"agent/backport/sweep/{base}", "baseRefName": base,
                 "author": {"__typename": "Bot", "login": author}}
     sweeps = [pr(50, "1.3", "MERGED", "## Applied\n| #1 | <img src=x onerror=alert(1)> | |\n", merged="2026-12-05T00:00:00Z"),
-              pr(51, "1.3", "OPEN", "## Applied\n| #2 | two | |\n")]
-    board = {"1.3": {"project": 69, "title": "b", "url": "https://x/b",
-                     "items": [{"number": 3, "status": "To be backported", "updatedAt": None,
-                                "pr": {"number": 3, "title": "three", "url": "https://x/3", "state": "MERGED",
-                                       "mergedAt": "2026-12-09T00:00:00Z", "author": {"__typename": "User", "login": "a"}}}]}}
-    return {"repo": "o/r", "sweeps": sweeps, "reverts": [], "boards": {} if board_error else board, "boardError": board_error}
+              pr(51, "1.3", "OPEN", "## Applied\n| #2 | two | |\n| #4 | sweep fix | |\n")]
+    src = lambda n, **kw: {"number": n, "title": f"t{n}", "url": f"https://x/{n}", "state": "MERGED", "baseRefName": "main",
+                           "mergedAt": "2026-12-09T00:00:00Z", "author": {"__typename": "User", "login": "a"}} | kw
+    items = board_items if board_items is not None else [
+        {"number": 1, "status": "Done", "statusAt": "2026-12-05T00:30:00Z", "pr": src(1)},
+        {"number": 3, "status": "To be backported", "statusAt": "2026-12-09T00:00:00Z", "pr": src(3)},
+        {"number": 5, "status": "To be backported", "statusAt": "2026-12-09T00:00:00Z",
+         "pr": src(5, state="CLOSED", mergedAt=None, url="javascript:alert(1)")},
+        {"number": 7, "status": "Done", "statusAt": "2026-12-09T00:00:00Z", "pr": src(7)}]
+    board = {"1.3": {"project": 69, "title": "b", "url": "https://x/b", "items": items}}
+    return {"repo": "o/r", "sweeps": sweeps, "reverts": [], "eligibility": list(eligibility),
+            "boards": {} if board_error else board, "boardError": board_error}
 
 
 def fake_fetch(nums, fields):
     out = {}
     for n in nums:
-        if n in (1, 2, 3):
+        if n < 50:
             out[n] = {"number": n, "title": f"src {n}", "url": f"https://x/{n}", "state": "MERGED",
+                      "baseRefName": "agent/backport/sweep/1.3" if n == 4 else "main",
                       "mergedAt": "2026-12-01T00:00:00Z", "author": {"__typename": "User", "login": "dev"}}
         else:  # the open sweep, in generate.PR_QUERY's shape
             out[n] = {"number": n, "title": "[backport] Backport sweep for 1.3", "url": f"https://x/{n}", "isDraft": False,
@@ -171,37 +295,119 @@ def fake_fetch(nums, fields):
 
 
 NOW = datetime(2026, 12, 10, tzinfo=timezone.utc)
+EL = [{"number": 8, "url": "https://x/8", "comments": {"totalCount": 1, "nodes": [{"author": BOT, "body": ELIG.format("`1.3` and `1.2`")}]}}]
 
 
 class Build(unittest.TestCase):
     def test_with_board(self):
-        d = bp.build(raw_fixture(), NOW, fetch=fake_fetch)
+        d = bp.build(raw_fixture(eligibility=EL), NOW, fetch=fake_fetch)
         self.assertTrue(d["boardsRead"])
         states = {(r["number"], r["release"]): r["state"] for r in d["rows"]}
-        self.assertEqual(states, {(1, "1.3"): "backported", (2, "1.3"): "open-sweep", (3, "1.3"): "waiting"})
-        self.assertEqual(d["perRelease"]["1.3"]["recentBackported"], 1)
+        self.assertEqual(states, {(1, "1.3"): "backported", (2, "1.3"): "open-sweep", (3, "1.3"): "waiting",
+                                  (5, "1.3"): "not-merged", (8, "1.3"): "suggested", (8, "1.2"): "suggested"})
+        per = d["perRelease"]["1.3"]
+        self.assertEqual((per["states"]["waiting"], per["states"]["not-merged"]), (1, 1))
+        self.assertEqual(per["recentBackported"], 1)
+        self.assertEqual(per["doneOutOfScope"], 1)  # #7: Done card, nothing else
+        self.assertEqual(d["recent"], [{"number": 1, "release": "1.3"}])
         self.assertEqual(d["openSweeps"][0]["number"], 51)
         self.assertEqual(d["openSweeps"][0]["applied"], [2])
+        self.assertEqual(d["openSweeps"][0]["fixes"], [4])
+        self.assertEqual([(f["number"], f["sweep"]) for f in d["sweepFixes"]], [(4, 51)])
+        self.assertEqual(per["states"]["open-sweep"], 1)
+        url = {r["number"]: r["url"] for r in d["rows"]}
+        self.assertEqual(url[5], "https://github.com/o/r/pull/5")  # a non-https URL never reaches an href
 
     def test_degrades_without_board(self):
-        d = bp.build(raw_fixture("HTTP 403 reading project 69"), NOW, fetch=fake_fetch)
+        d = bp.build(raw_fixture("HTTP 403 reading project 69", eligibility=EL), NOW, fetch=fake_fetch)
         self.assertFalse(d["boardsRead"])
         self.assertIn("403", d["boardError"])
+        per = d["perRelease"]["1.3"]
+        self.assertIsNone(per["marked"])
+        self.assertFalse(per["boardRead"])
+        states = {(r["number"], r["release"]): r["state"] for r in d["rows"]}
+        self.assertEqual(states, {(1, "1.3"): "merged", (2, "1.3"): "open-sweep", (8, "1.3"): "suggested", (8, "1.2"): "suggested"})
+        self.assertEqual(d["recent"], [])
+
+    def test_renamed_status_field(self):
+        # fieldValueByName(name:"Status") returns null for every item when the field is renamed.
+        raw = raw_fixture(board_items=[{"number": n, "status": None, "statusAt": None,
+                                        "pr": {"number": n, "title": "t", "url": "https://x", "state": "MERGED",
+                                               "mergedAt": "2026-12-09T00:00:00Z", "author": None}} for n in (1, 3)])
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        self.assertFalse(d["boardsRead"])
+        self.assertIn("Status", d["boardProblems"]["1.3"])
+        self.assertFalse(d["perRelease"]["1.3"]["boardRead"])
         self.assertIsNone(d["perRelease"]["1.3"]["marked"])
-        self.assertNotIn(3, [r["number"] for r in d["rows"]])
-        self.assertEqual(len(d["rows"]), 2)
+        self.assertNotIn("waiting", {r["state"] for r in d["rows"]})
+        self.assertNotIn("backported", {r["state"] for r in d["rows"]})
+
+    def test_renamed_status_values(self):
+        raw = raw_fixture(board_items=[{"number": 3, "status": "Backport me", "statusAt": None,
+                                        "pr": {"number": 3, "title": "t", "url": "https://x", "state": "MERGED",
+                                               "mergedAt": "2026-12-09T00:00:00Z", "author": None}}])
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        self.assertIn("renamed", d["boardProblems"]["1.3"])
+        self.assertFalse(d["perRelease"]["1.3"]["boardRead"])
+
+    def test_sweep_body_drift(self):
+        raw = raw_fixture()
+        raw["sweeps"][0]["body"] = "## Successful\n| #1 | t | |\n"
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        self.assertEqual([w["number"] for w in d["sweepWarnings"]], [50])
+        self.assertTrue(any("Successful" in p for p in d["sweepWarnings"][0]["problems"]))
+        raw["sweeps"][0]["body"] = "## Applied\n\n| Source PR | Title | Detail |\n|---|---|---|\n"
+        self.assertEqual(bp.build(raw, NOW, fetch=fake_fetch)["sweepWarnings"], [])  # an empty section is valid
+
+    def test_eligibility_drift(self):
+        bad = [{"number": 9, "url": "https://x/9", "comments": {"totalCount": 1, "nodes": [
+            {"author": BOT, "body": "<!-- valkey-ci-agent:backport-eligibility -->\nEligible: 1.2"}]}}]
+        d = bp.build(raw_fixture(eligibility=bad), NOW, fetch=fake_fetch)
+        self.assertEqual([w["number"] for w in d["eligibilityWarnings"]], [9])
 
     def test_page_escapes(self):
         with open(os.path.join(os.path.dirname(bp.__file__), "backports.html"), encoding="utf-8") as f:
             page = generate.render(f.read(), bp.build(raw_fixture(), NOW, fetch=fake_fetch))
         self.assertNotIn("<img src=x", page)
+        self.assertNotIn("javascript:", page)
         self.assertEqual(page.count("SHARED-BEGIN"), 2)
+        self.assertIn("Not backported yet", page)
+        self.assertNotIn("Waiting to be backported", page)
+        self.assertIn('id="how"', page)
+        self.assertNotIn("by hand)", page)
+
+    def test_page_script_cards(self):
+        """Run the page's script in node against a stub DOM and read the release cards and notes."""
+        raw = raw_fixture()
+        raw["sweeps"][0]["body"] = "## Successful\n| #1 | t | |\n"
+        raw["boards"]["1.3"]["url"] = "javascript:alert(1)"
+        with open(os.path.join(os.path.dirname(bp.__file__), "backports.html"), encoding="utf-8") as f:
+            page = generate.render(f.read(), bp.build(raw, NOW, fetch=fake_fetch))
+        script = page[page.rindex("<script>") + 8:page.rindex("</script>")]
+        js = """
+const els = {};
+const mk = () => ({innerHTML: "", textContent: "", hidden: true, value: "", style: {}, dataset: {},
+  classList: {contains: () => false}, setAttribute() {}, removeAttribute() {}, addEventListener() {},
+  querySelector() { return mk(); }});
+globalThis.document = {getElementById: id => els[id] ??= mk(), querySelector: s => els[s] ??= mk(), querySelectorAll: () => []};
+globalThis.setInterval = () => 0;
+eval(require("fs").readFileSync(0, "utf8"));
+console.log(JSON.stringify({cards: els.cards.innerHTML, fmt: els.formatNote.textContent, fmtHidden: els.formatNote.hidden}));
+"""
+        try:
+            out = subprocess.run(["node", "-e", js], input=script, capture_output=True, text=True, check=True).stdout
+        except FileNotFoundError:
+            self.skipTest("node is not installed")
+        got = json.loads(out)
+        self.assertIn(">waiting<", got["cards"])          # shown even at 0
+        self.assertIn("in an open sweep (none open)", got["cards"]) # shown even at 0
+        self.assertNotIn(">skipped<", got["cards"])       # 0: left out
+        self.assertNotIn("javascript:", got["cards"])
+        self.assertFalse(got["fmtHidden"])
+        self.assertIn("#50", got["fmt"])
 
     def test_board_permission_degrades(self):
-        calls = []
-
         def fake_request(url, token, body=None, attempts=3):
-            calls.append(1)
             return {"data": {"organization": {"projectV2": None}},
                     "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}
         old = generate.request

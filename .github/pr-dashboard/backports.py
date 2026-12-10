@@ -5,12 +5,17 @@ The backport bot (valkey-ci-agent, running as the GitHub App valkeyrie-ops)
 cherry-picks merged PRs whose card on a release's organisation project board
 has Status "To be backported", and opens one "[backport] Backport sweep for
 <release>" PR per release from agent/backport/sweep/<release>. This page joins
-three sources per release branch:
+four sources per release branch:
 
+- the bot's eligibility comments on merged PRs (the releases it suggests),
 - the sweep PRs and the tables in their bodies (Applied, Skipped, Needs attention),
 - revert PRs of a sweep (head revert-<N>-agent/backport/sweep/<release>),
 - the project boards (optional: they need a token that can read organisation
   projects; without one the page says so and shows everything else).
+
+A (source PR, release) pair is tracked when the bot's comment names the
+release, its card on that board says "To be backported", or a sweep lists it.
+It counts as backported only when its card on that board says "Done".
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO (default
 valkey-io/valkey-search), PROJECT_TOKEN (optional, used for the boards
@@ -42,8 +47,10 @@ BOT_LOGIN = "valkeyrie-ops"
 MARKED = "to be backported"
 RECENT_DAYS = 30
 
-STATES = ("open-sweep", "attention", "skipped", "waiting", "reverted", "closed", "board-done", "backported")
+STATES = ("suggested", "waiting", "not-merged", "other-card", "open-sweep", "merged", "attention", "skipped",
+          "reverted", "closed", "backported")
 DONE = "done"
+SECTIONS = {"## applied": "applied", "## skipped": "skipped", "## needs attention": "attention"}
 
 SWEEP_SEARCH = """
 query($q:String!, $cursor:String) {
@@ -65,16 +72,36 @@ query($owner:String!, $number:Int!, $cursor:String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           updatedAt
-          status: fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+          status: fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } }
           content { __typename ... on PullRequest {
-            number title url state mergedAt repository { nameWithOwner } author { __typename login } } }
+            number title url state mergedAt baseRefName repository { nameWithOwner } author { __typename login } } }
         }
       }
     }
   }
 }"""
 
-SOURCE_FIELDS = "number title url state mergedAt author { __typename login }"
+ELIGIBILITY_SEARCH = """
+query($q:String!, $cursor:String) {
+  search(query:$q, type:ISSUE, first:50, after:$cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number url
+      comments(last:100) { totalCount nodes { author { __typename login } body } }
+    } }
+  }
+}"""
+
+# The date the "How backporting works" text on the page and in README-backports.md
+# was last checked against valkey-ci-agent's docs/backport.md and scripts/backport/.
+PROCESS_CHECKED = "2026-12-10"
+
+SOURCE_FIELDS = "number title url state mergedAt baseRefName author { __typename login }"
+
+
+def https(url):
+    """url when it is an https:// address, else None (so no other scheme reaches an href)."""
+    return url if isinstance(url, str) and url.startswith("https://") else None
 
 
 class BoardUnavailable(Exception):
@@ -118,26 +145,36 @@ def split_row(line):
     return cells
 
 
-def parse_sweep_body(body):
+def parse_sweep_body(body, problems=None):
     """{"applied": [...], "skipped": [...], "attention": [...]}: rows of the three sections.
 
     Each row: {"number", "title", "detail"} (attention rows also "outcome").
     A section starts at its "## " heading and ends at the next "## " heading
     or the "---" footer; rows whose first cell has no "#<number>" are ignored.
+    When problems is a list, signs that the bot's body format changed are
+    appended to it: an unknown "## " heading, table rows in a known section
+    that do not parse, or a non-empty body with none of the three sections.
+    A known section with no rows is not a problem.
     """
     out = {"applied": [], "skipped": [], "attention": []}
-    heads = {"## applied": "applied", "## skipped": "skipped", "## needs attention": "attention"}
-    cur = None
+    cur, seen, unparsed = None, False, {}
+    problems = [] if problems is None else problems
     for line in (body or "").splitlines():
         s = line.strip()
         if s.startswith("## ") or s == "---":
-            cur = heads.get(s.lower())
+            cur = SECTIONS.get(s.lower())
+            seen = seen or cur is not None
+            if s.startswith("## ") and cur is None:
+                problems.append(f'unknown section "{s[3:].strip()[:60]}"')
             continue
         if not cur or not s.startswith("|"):
             continue
         cells = split_row(s)
         m = re.match(r"^\[?#(\d+)\b", cells[0]) if cells else None
         if not m or len(cells) < 3:
+            header = cells and cells[0].lower() == "source pr"
+            if not header and not all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+                unparsed[cur] = unparsed.get(cur, 0) + 1
             continue
         row = {"number": int(m.group(1)), "title": cells[1]}
         if cur == "attention":
@@ -146,7 +183,61 @@ def parse_sweep_body(body):
         else:
             row["detail"] = re.sub(r"^\[(.*)\]\([^)]*\)$", r"\1", cells[2])
         out[cur].append(row)
+    for sec, k in unparsed.items():
+        problems.append(f"{k} table row{'s' if k > 1 else ''} under {sec} not understood")
+    if (body or "").strip() and not seen:
+        problems.append("no Applied, Skipped or Needs attention section")
     return out
+
+
+# --- the bot's eligibility comments ---------------------------------------
+
+# scripts/backport/eligibility.py render_comment(): the marker line, then
+# "This PR looks eligible for backport to `1.2`, `1.1` and `1.0`." (one name,
+# or "a, b and c"), then an optional quote, optional bullets, and a footer.
+ELIGIBILITY_MARKER = "<!-- valkey-ci-agent:backport-eligibility -->"
+ELIGIBILITY_LINE = re.compile(r"^This PR looks eligible for backport to (`[^`\s]+`(?:(?:, `[^`\s]+`)* and `[^`\s]+`)?)\.$")
+
+
+def parse_eligibility(body):
+    """Releases named by one eligibility comment, or None when it has the marker but does not parse."""
+    lines = [l.strip() for l in (body or "").strip().splitlines()]
+    if len(lines) < 2 or lines[0] != ELIGIBILITY_MARKER:
+        return None
+    m = ELIGIBILITY_LINE.match(lines[1])
+    return re.findall(r"`([^`]+)`", m.group(1)) if m else None
+
+
+def is_bot_author(author):
+    a = author or {}
+    return a.get("__typename") == "Bot" and (a.get("login") or "").lower().startswith(BOT_LOGIN)
+
+
+def suggestions(prs):
+    """({source PR number: set of releases}, [problems]) from search nodes with their comments.
+
+    Only comments by the bot that carry the marker count. A PR with two such
+    comments gets the union of their releases. A marker comment that does not
+    parse is a problem (the bot's format changed), not an empty suggestion.
+    """
+    out, problems = {}, []
+    for pr in prs:
+        conn = pr.get("comments") or {}
+        found = False
+        for c in conn.get("nodes") or []:
+            if not c or ELIGIBILITY_MARKER not in (c.get("body") or "") or not is_bot_author(c.get("author")):
+                continue
+            found = True
+            rels = parse_eligibility(c.get("body"))
+            if rels is None:
+                problems.append({"number": pr["number"], "url": https(pr.get("url")),
+                                 "problem": "the bot's eligibility comment does not parse"})
+                continue
+            out.setdefault(pr["number"], set()).update(rels)
+        if not found and (conn.get("totalCount") or 0) > len(conn.get("nodes") or []):
+            problems.append({"number": pr["number"], "url": https(pr.get("url")),
+                             "problem": f"only the last {len(conn.get('nodes') or [])} of {conn['totalCount']} comments were read and none is the bot's eligibility comment"})
+    return out, problems
 
 
 def release_of(pr):
@@ -173,37 +264,50 @@ def sweep_state(pr):
 
 # --- state rules ----------------------------------------------------------
 
-def classify(sweeps, reverts, status):
-    """One row per (source PR, release).
+def norm(v):
+    return (v or "").strip().lower()
+
+
+def classify(sweeps, reverts, status, sources=None, suggested=None):
+    """One row per (source PR, release) in scope.
 
     sweeps: list of {"number", "release", "state" (open/merged/closed), "at" (time
       merged, closed or opened), "rows" (parse_sweep_body output)}.
     reverts: {sweep number: revert PR {"number", "mergedAt"}}.
-    status: {release: {source PR number: the card's Status value}}, or None
-      when the boards were not read.
-    Returns {(number, release): {"state", "sweep", "outcome", "detail", "marked"}}.
-    First rule that applies:
-      1. listed under Applied in the release's open sweep: open-sweep
-      2. under Applied in a merged sweep: backported (latest such sweep), or
-         reverted when that sweep was reverted and no later merged sweep has it
-      3. under Needs attention in the open sweep: attention
-      4. under Skipped in the open sweep: skipped
-      5. marked on the board: waiting
-      6. its card's Status is "Done": board-done (it reached the branch some
-         other way, for example a backport by hand; the bot's own reconcile job
-         moves a card to Done only once the commits are on the branch)
-      7. under Applied in a merged sweep that was reverted: reverted
-      8. under Applied in a closed (unmerged) sweep: closed (latest)
-      9. under Needs attention or Skipped in a merged or closed sweep: attention / skipped (latest)
-    Rules 2 and 7 split one case: rule 2 takes a reverted sweep only when the
-    card is not Done.
+    status: {release: {source PR number: {"status": the card's Status value,
+      "at": when that value was set}}} for the releases whose board was read; a
+      release missing here (or status None) has no board data, so none of its
+      rows is called waiting or backported.
+    sources: {source PR number: {"state", "mergedAt", "baseRefName", ...}} (may be partial).
+    suggested: {source PR number: set of releases the bot's eligibility comment names}.
+
+    In scope: a pair the bot's comment names, a card that says "To be
+    backported", or a pair a sweep body lists. A Done card alone is not in
+    scope: the boards also hold PRs that were simply part of the release.
+    Returns {(number, release): {...}}. First rule that applies:
+      0. the PR was merged into a sweep branch: sweep-fix (a fix to the sweep, not a backport)
+      1. its card says Done: backported (the page's one test for it); closedOnly
+         names the sweeps when the only sweeps that listed it were closed unmerged
+      2. under Applied in the open sweep: open-sweep
+      3. under Applied in a merged sweep: merged (the card is not Done yet), or
+         reverted when every such sweep was reverted
+      4. under Needs attention / Skipped in the open sweep: attention / skipped
+      5. card "To be backported": waiting, or not-merged when GitHub reports the
+         source PR as open or closed (the bot cherry-picks merged PRs only)
+      6. a card in any other status: other-card
+      7. under Applied in a closed sweep: closed (latest)
+      8. under Needs attention / Skipped in a merged or closed sweep: attention / skipped (latest)
+      9. only the bot's comment names it: suggested
     """
+    sources, suggested = sources or {}, suggested or {}
     keys = set()
     for s in sweeps:
         for sec in ("applied", "skipped", "attention"):
             keys.update((r["number"], s["release"]) for r in s["rows"][sec])
     for rel, cards in (status or {}).items():
-        keys.update((n, rel) for n, v in cards.items() if (v or "").strip().lower() == MARKED)
+        keys.update((n, rel) for n, c in cards.items() if norm(c.get("status")) == MARKED)
+    for n, rels in suggested.items():
+        keys.update((n, rel) for rel in rels)
 
     def latest(rel, states, sec, n):
         hits = [(s, r) for s in sweeps if s["release"] == rel and s["state"] in states
@@ -212,34 +316,37 @@ def classify(sweeps, reverts, status):
 
     out = {}
     for n, rel in keys:
-        card = None if status is None else ((status.get(rel) or {}).get(n) or "").strip().lower()
-        is_marked = None if status is None else card == MARKED
-        reverted_hit = None
+        read = status is not None and rel in status
+        c = (status[rel].get(n) if read else None) or {}
+        card = norm(c.get("status")) if read else None  # "" = no card, or a card without a Status
+        src = sources.get(n) or {}
+        listed = [s for s in sweeps if s["release"] == rel
+                  and any(r["number"] == n for sec in s["rows"].values() for r in sec)]
+        merged = [(sw, row) for sw in sweeps if sw["release"] == rel and sw["state"] == "merged"
+                  for row in sw["rows"]["applied"] if row["number"] == n]
+        live = [h for h in merged if h[0]["number"] not in reverts]
+        newest = lambda hs: max(hs, key=lambda h: (h[0]["at"], h[0]["number"]))
         res = None
-        s, r = latest(rel, ("open",), "applied", n)
-        if s:
-            res = ("open-sweep", s, r)
+        if (src.get("baseRefName") or "").startswith(SWEEP_HEAD):
+            res = ("sweep-fix",) + latest(rel, ("open", "merged", "closed"), "applied", n)
+        if not res and card == DONE:
+            res = ("backported",) + (newest(live) if live else (None, None))
         if not res:
-            merged = [(sw, row) for sw in sweeps if sw["release"] == rel and sw["state"] == "merged"
-                      for row in sw["rows"]["applied"] if row["number"] == n]
-            live = [h for h in merged if h[0]["number"] not in reverts]
-            if live:
-                res = ("backported",) + max(live, key=lambda h: (h[0]["at"], h[0]["number"]))
-            elif merged:
-                reverted_hit = max(merged, key=lambda h: (h[0]["at"], h[0]["number"]))
-                if card != DONE:
-                    res = ("reverted",) + reverted_hit
+            s, r = latest(rel, ("open",), "applied", n)
+            if s:
+                res = ("open-sweep", s, r)
+        if not res and merged:
+            res = ("merged",) + newest(live) if live else ("reverted",) + newest(merged)
         for state, sec in (("attention", "attention"), ("skipped", "skipped")):
             if not res:
                 s, r = latest(rel, ("open",), sec, n)
                 if s:
                     res = (state, s, r)
-        if not res and is_marked:
-            res = ("waiting", None, None)
-        if not res and card == DONE:
-            res = ("board-done", None, None)
-        if not res and reverted_hit:
-            res = ("reverted",) + reverted_hit
+        if not res and card == MARKED:
+            unmerged = src.get("state") in ("OPEN", "CLOSED") and not src.get("mergedAt")
+            res = ("not-merged" if unmerged else "waiting", None, None)
+        if not res and card:
+            res = ("other-card", None, None)
         if not res:
             s, r = latest(rel, ("closed",), "applied", n)
             if s:
@@ -249,23 +356,30 @@ def classify(sweeps, reverts, status):
                 s, r = latest(rel, ("merged", "closed"), sec, n)
                 if s:
                     res = (state, s, r)
+        if not res:
+            res = ("suggested", None, None)
         state, s, r = res
+        closed_only = sorted(x["number"] for x in listed) if state == "backported" and listed and all(
+            x["state"] == "closed" for x in listed) else None
         out[(n, rel)] = {
             "state": state, "sweep": s["number"] if s else None,
             "revert": reverts.get(s["number"], {}).get("number") if s and state == "reverted" else None,
             "outcome": (r or {}).get("outcome"), "detail": (r or {}).get("detail"),
-            "rowTitle": (r or {}).get("title"), "marked": is_marked,
-            "card": None if status is None else ((status.get(rel) or {}).get(n)),
+            "rowTitle": (r or {}).get("title"),
+            "marked": None if not read else card == MARKED,
+            "card": None if not read else c.get("status"), "cardAt": c.get("at") if read else None,
+            "boardRead": read, "suggested": rel in suggested.get(n, ()), "closedOnly": closed_only,
+            "listedIn": [{"number": x["number"], "state": x["state"]} for x in sorted(listed, key=lambda x: x["number"])],
         }
     return out
 
 
 # --- fetching -------------------------------------------------------------
 
-def search_all(token, q):
+def search_all(token, q, query=SWEEP_SEARCH):
     nodes, cursor = [], None
     while True:
-        conn = generate.graphql(token, SWEEP_SEARCH, {"q": q, "cursor": cursor})["search"]
+        conn = generate.graphql(token, query, {"q": q, "cursor": cursor})["search"]
         nodes.extend(n for n in conn["nodes"] if n)
         if not conn["pageInfo"]["hasNextPage"]:
             return nodes
@@ -273,7 +387,7 @@ def search_all(token, q):
 
 
 def fetch_board(token, number, repo_full):
-    """(title, url, [{"number", "status", "updatedAt", "pr"}]) for PR cards of repo_full.
+    """(title, url, [{"number", "status", "statusAt", "updatedAt", "pr"}]) for PR cards of repo_full.
 
     Raises BoardUnavailable when the token may not read organisation projects;
     any other failure (5xx after retries, network) propagates and fails the run.
@@ -303,11 +417,27 @@ def fetch_board(token, number, repo_full):
             c = it.get("content") or {}
             if c.get("__typename") != "PullRequest" or (c.get("repository") or {}).get("nameWithOwner") != repo_full:
                 continue
-            items.append({"number": c["number"], "status": (it.get("status") or {}).get("name"),
+            st = it.get("status") or {}
+            items.append({"number": c["number"], "status": st.get("name"), "statusAt": st.get("updatedAt"),
                           "updatedAt": it.get("updatedAt"), "pr": c})
         if not conn["pageInfo"]["hasNextPage"]:
             return title, url, items
         cursor = conn["pageInfo"]["endCursor"]
+
+
+def board_problem(items):
+    """Why a board's Status data cannot be trusted, or None.
+
+    fieldValueByName(name:"Status") returns null for every item when the field
+    is missing or renamed; no item with a known value means the values changed.
+    """
+    if not items:
+        return None
+    if all(it.get("status") is None for it in items):
+        return 'no card has a "Status" value (the field may be missing or renamed)'
+    if not any(norm(it.get("status")) in (MARKED, DONE) for it in items):
+        return 'no card says "To be backported" or "Done" (the Status values may have been renamed)'
+    return None
 
 
 def fetch_by_number(token, owner, repo, numbers, fields):
@@ -327,6 +457,9 @@ def fetch_raw(token, owner, repo, board_token):
     full = f"{owner}/{repo}"
     sweeps = search_all(token, f'repo:{full} is:pr in:title "Backport sweep for"')
     reverts = search_all(token, f'repo:{full} is:pr is:merged in:title "Revert" "Backport sweep for"')
+    # One search page per 50 PRs the bot commented on (its sweeps included), with
+    # their last 100 comments: no per-PR reads of every merged PR.
+    eligibility = search_all(token, f"repo:{full} is:pr commenter:app/{BOT_LOGIN}", ELIGIBILITY_SEARCH)
     boards, board_error = {}, None
     try:
         for rel, num in BOARDS.items():
@@ -336,7 +469,7 @@ def fetch_raw(token, owner, repo, board_token):
         board_error = str(e)
         boards = {}
         print(f"warning: project boards unavailable ({board_error}); the page shows sweep data only", file=sys.stderr)
-    return {"sweeps": sweeps, "reverts": reverts, "boards": boards, "boardError": board_error}
+    return {"sweeps": sweeps, "reverts": reverts, "eligibility": eligibility, "boards": boards, "boardError": board_error}
 
 
 # --- building -------------------------------------------------------------
@@ -344,49 +477,69 @@ def fetch_raw(token, owner, repo, board_token):
 def build(raw, now, token=None, owner=None, repo=None, fetch=None):
     """Page data from raw API answers. fetch(numbers, fields) -> {number: node} reads PRs by number."""
     fetch = fetch or (lambda nums, fields: fetch_by_number(token, owner, repo, nums, fields))
-    sweeps = []
+    gh = f"https://github.com/{raw.get('repo', '')}"
+    sweeps, sweep_warnings = [], []
     for pr in raw["sweeps"]:
         rel = release_of(pr)
         if not rel:
             continue
         st = sweep_state(pr)
-        sweeps.append({"number": pr["number"], "release": rel, "state": st, "url": pr["url"],
+        problems = []
+        rows = parse_sweep_body(pr.get("body"), problems)
+        url = https(pr.get("url")) or f"{gh}/pull/{pr['number']}"
+        if problems:
+            sweep_warnings.append({"number": pr["number"], "url": url, "release": rel, "state": st, "problems": problems})
+            print(f"warning: sweep #{pr['number']} ({rel}, {st}) body: {'; '.join(problems)}", file=sys.stderr)
+        sweeps.append({"number": pr["number"], "release": rel, "state": st, "url": url,
                        "title": pr["title"], "createdAt": pr["createdAt"], "mergedAt": pr.get("mergedAt"),
                        "closedAt": pr.get("closedAt"),
-                       "at": pr.get("mergedAt") or pr.get("closedAt") or pr["createdAt"],
-                       "rows": parse_sweep_body(pr.get("body"))})
+                       "at": pr.get("mergedAt") or pr.get("closedAt") or pr["createdAt"], "rows": rows})
     by_num = {s["number"]: s for s in sweeps}
     reverts = {}
     for pr in raw["reverts"]:
         hit = reverted_sweep(pr)
         if hit and hit[0] in by_num and by_num[hit[0]]["release"] == hit[1]:
-            reverts[hit[0]] = {"number": pr["number"], "url": pr["url"], "mergedAt": pr["mergedAt"]}
+            reverts[hit[0]] = {"number": pr["number"], "url": https(pr.get("url")), "mergedAt": pr["mergedAt"]}
+
+    sugg, elig_warnings = suggestions(raw.get("eligibility") or [])
+    for w in elig_warnings:
+        print(f"warning: PR #{w['number']}: {w['problem']}", file=sys.stderr)
+
     boards_ok = raw.get("boardError") is None
-    status = None
-    board_prs = {}
+    status, board_prs, board_problems = None, {}, {}
     if boards_ok:
         status = {}
         for rel, b in raw["boards"].items():
             for it in b["items"]:
                 board_prs[it["number"]] = it["pr"]
-                status.setdefault(rel, {})[it["number"]] = it["status"]
-    states = classify(sweeps, reverts, status)
+            problem = board_problem(b["items"])
+            if problem:
+                board_problems[rel] = problem
+                print(f"warning: board {rel} (project {b['project']}): {problem}; "
+                      "its waiting and backported rows are left out", file=sys.stderr)
+                continue
+            status[rel] = {it["number"]: {"status": it["status"], "at": it.get("statusAt")} for it in b["items"]}
 
-    need = {n for n, _ in states} - set(board_prs)
+    numbers = {r["number"] for s in sweeps for sec in s["rows"].values() for r in sec} | set(sugg)
+    numbers |= {n for cards in (status or {}).values() for n, c in cards.items() if norm(c["status"]) == MARKED}
     sources = dict(board_prs)
+    need = numbers - set(sources)
     sources.update(fetch(need, SOURCE_FIELDS) if need else {})
+    states = classify(sweeps, reverts, status, sources, sugg)
 
-    rows = []
+    rows, fixes = [], []
     for (n, rel), st in sorted(states.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         src = sources.get(n) or {}
         author = src.get("author") or {}
-        rows.append({
-            "number": n, "release": rel, "url": src.get("url") or f"https://github.com/{raw.get('repo', '')}/pull/{n}",
+        row = {
+            "number": n, "release": rel, "url": https(src.get("url")) or f"{gh}/pull/{n}",
             "title": src.get("title") or st["rowTitle"] or "", "author": author.get("login") or "(ghost)",
             "authorKind": "user" if author and not generate.is_bot(author) else ("ghost" if not author else "bot"),
-            "mergedAt": src.get("mergedAt"), "sourceState": src.get("state"), **st,
-        })
-        rows[-1].pop("rowTitle")
+            "mergedAt": src.get("mergedAt"), "sourceState": src.get("state"), "base": src.get("baseRefName"), **st,
+        }
+        row.pop("rowTitle")
+        (fixes if st["state"] == "sweep-fix" else rows).append(row)
+    fix_keys = {(f["number"], f["release"]) for f in fixes}
 
     open_nums = [s["number"] for s in sweeps if s["state"] == "open"]
     open_prs = []
@@ -395,43 +548,55 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
         fp, mt = pools or ([], [])
         nodes = fetch(open_nums, pr_fields())
         for num in sorted(open_nums):
+            sw = by_num[num]
             p = generate.shape(nodes[num], set(fp), set(mt), now)
-            p["release"] = by_num[num]["release"]
-            p["applied"] = [r["number"] for r in by_num[num]["rows"]["applied"]]
-            p["attention"] = [r["number"] for r in by_num[num]["rows"]["attention"]]
-            p["skipped"] = [r["number"] for r in by_num[num]["rows"]["skipped"]]
+            p["url"] = https(p.get("url")) or sw["url"]
+            p["release"] = sw["release"]
+            applied = [r["number"] for r in sw["rows"]["applied"]]
+            p["applied"] = [x for x in applied if (x, sw["release"]) not in fix_keys]
+            p["fixes"] = [x for x in applied if (x, sw["release"]) in fix_keys]
+            p["attention"] = [r["number"] for r in sw["rows"]["attention"]]
+            p["skipped"] = [r["number"] for r in sw["rows"]["skipped"]]
             open_prs.append(p)
 
+    # Recently backported: rows whose card says Done, by the time the Status value
+    # was last set (the closest the API gives to "became Done").
     cutoff = now - timedelta(days=RECENT_DAYS)
-    recent = [{"number": s["number"], "url": s["url"], "release": s["release"], "mergedAt": s["mergedAt"],
-               "createdAt": s["createdAt"], "reverted": reverts.get(s["number"]),
-               "applied": [r["number"] for r in s["rows"]["applied"]]}
-              for s in sweeps if s["state"] == "merged" and generate.parse_ts(s["mergedAt"]) >= cutoff]
-    recent.sort(key=lambda s: s["mergedAt"], reverse=True)
+    recent = sorted((r for r in rows if r["state"] == "backported" and r["cardAt"]
+                     and generate.parse_ts(r["cardAt"]) >= cutoff), key=lambda r: r["cardAt"], reverse=True)
 
-    releases = sorted({s["release"] for s in sweeps} | set(BOARDS), key=lambda r: [int(x) for x in r.split(".")])
+    releases = sorted({s["release"] for s in sweeps} | set(BOARDS) | {r["release"] for r in rows},
+                      key=lambda r: [int(x) if x.isdigit() else 0 for x in r.split(".")])
+    in_scope = {(r["number"], r["release"]) for r in rows} | fix_keys
     per = {}
     for rel in releases:
         rr = [r for r in rows if r["release"] == rel]
         ss = [s for s in sweeps if s["release"] == rel]
+        cards = (status or {}).get(rel)
         per[rel] = {
             "states": {k: sum(1 for r in rr if r["state"] == k) for k in STATES},
-            "marked": None if status is None else sum(
-                1 for v in (status.get(rel) or {}).values() if (v or "").strip().lower() == MARKED),
+            "boardRead": cards is not None, "boardProblem": board_problems.get(rel),
+            "marked": None if cards is None else sum(1 for c in cards.values() if norm(c["status"]) == MARKED),
+            "suggested": sum(1 for r in rr if r["suggested"]),
+            "doneOutOfScope": None if cards is None else sum(
+                1 for n, c in cards.items() if norm(c["status"]) == DONE and (n, rel) not in in_scope),
             "openSweeps": [s["number"] for s in ss if s["state"] == "open"],
             "mergedSweeps": sum(1 for s in ss if s["state"] == "merged"),
             "closedSweeps": sum(1 for s in ss if s["state"] == "closed"),
             "revertedSweeps": sum(1 for s in ss if s["number"] in reverts),
-            "recentSweeps": sum(1 for s in recent if s["release"] == rel),
-            "recentBackported": len({n for s in recent if s["release"] == rel and not s["reverted"] for n in s["applied"]}),
+            "recentBackported": sum(1 for r in recent if r["release"] == rel),
             "project": BOARDS.get(rel),
-            "boardUrl": (raw["boards"].get(rel) or {}).get("url"),
+            "boardUrl": https((raw["boards"].get(rel) or {}).get("url")),
         }
     return {
         "repo": raw.get("repo"), "generatedAt": now.strftime("%Y-%m-%d %H:%M UTC"),
         "generatedAtIso": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "recentDays": RECENT_DAYS,
-        "boardsRead": boards_ok, "boardError": raw.get("boardError"),
-        "releases": releases, "perRelease": per, "rows": rows, "openSweeps": open_prs, "recent": recent,
+        "boardsRead": boards_ok and not board_problems, "boardError": raw.get("boardError"),
+        "boardProblems": board_problems, "sweepWarnings": sweep_warnings, "eligibilityWarnings": elig_warnings,
+        "eligibilityPRs": len(raw.get("eligibility") or []), "suggestedPRs": len(sugg),
+        "processChecked": PROCESS_CHECKED,
+        "releases": releases, "perRelease": per, "rows": rows, "sweepFixes": fixes,
+        "openSweeps": open_prs, "recent": [{"number": r["number"], "release": r["release"]} for r in recent],
         "sweeps": [{k: v for k, v in s.items() if k != "rows"} | {"counts": {k: len(v) for k, v in s["rows"].items()}}
                    for s in sorted(sweeps, key=lambda s: s["number"])],
         "reverts": reverts, "stageLabels": generate.STAGES,
@@ -464,7 +629,8 @@ def main():
             json.dump(raw | {"generatedAtIso": data["generatedAtIso"]}, f, indent=1)
     waiting = sum(1 for r in data["rows"] if r["state"] == "waiting")
     print(f"{len(data['rows'])} source PR rows ({waiting} waiting), {len(data['openSweeps'])} open sweeps, "
-          f"boards {'read' if data['boardsRead'] else 'NOT read'} -> {out}/")
+          f"{data['eligibilityPRs']} PRs with bot comments read ({data['suggestedPRs']} with a suggestion), "
+          f"boards {'read' if data['boardsRead'] else 'NOT fully read'} -> {out}/")
 
 
 if __name__ == "__main__":
