@@ -20,7 +20,7 @@ h2 { font-size: 17px; margin: 32px 0 8px; padding-bottom: 6px; border-bottom: 1p
 .sub { color: var(--muted); margin: 0 0 16px; }
 .stale { color: var(--bad); font-weight: 600; margin: 0 0 12px; }
 /* Tabs, as under a GitHub repository name: one row on a thin line, the current page underlined in the link colour.
-   On a narrow screen the row scrolls inside the bar, never the page. The negative top margin keeps the title in place. */
+   On a narrow screen the row scrolls inside the bar, never the page. The negative top margin keeps the tab padding from pushing the title down by its full height. */
 nav.site { display: flex; gap: 2px; margin: -8px 0 12px; font-size: 13px; border-bottom: 1px solid var(--line);
            overflow-x: auto; scrollbar-width: none; }
 nav.site a { padding: 6px 12px 7px; color: var(--muted); white-space: nowrap; border-radius: 6px 6px 0 0; }
