@@ -221,7 +221,7 @@ $("totals").textContent = `${pairsText(unfinished.length)}: ${andList(RELS.map(r
 $("fState").innerHTML += STATE_ORDER.filter(s => anyBoard || !["waiting", "not-merged", "other-status"].includes(s))
   .map(s => `<option value="${s}">${STATE[s].name}</option>`).join("");
 
-// The release summary: per release, the pairs in each state (what the boxes at the top of the page used to show).
+// The release summary: per release, the pairs in each state.
 function releaseSummary(rel) {
   const c = PER[rel], s = c.states;
   const line = (v, k, tip, always) => v || always ? `<li title="${esc(tip)}"><b>${v}</b> ${k}</li>` : "";

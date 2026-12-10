@@ -42,7 +42,7 @@ class VocabularyTest(unittest.TestCase):
     def test_backport_states(self):
         with h.boards_patch():
             data = bp.build(h.raw_fixture(eligibility=h.EL), h.NOW, fetch=h.fake_fetch)
-        got = h.page_run(data, "console.log(JSON.stringify({order: STATE_ORDER, state: Object.keys(STATE),"
+        got = h.backports_page(data, "console.log(JSON.stringify({order: STATE_ORDER, state: Object.keys(STATE),"
                                 " pill: Object.keys(STATE).filter(k => STATE[k].cls && STATE[k].pill && STATE[k].tip),"
                                 " name: Object.keys(STATE).filter(k => STATE[k].name), labels: [BOARD_MARKED, BOARD_DONE]}));")
         self.assertEqual(got["state"], list(bp.STATES), "STATE: one entry per backports.STATES, in its order")

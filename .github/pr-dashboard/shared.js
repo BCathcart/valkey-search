@@ -90,7 +90,7 @@ const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Onl
 
 // Site navigation, the same on every page; current: the label of this page. A folder link opened from a local
 // folder (file://) shows a directory listing, so there the links name index.html.
-// In the order the user asked for: Home, Review Tracking, Backport Tracking, Author View (the least important).
+// In this order: Home, Review Tracking, Backport Tracking, Author View (the least important).
 const PAGES = [["", "Home"], ["reviewers/", "Review Tracking"], ["backports/", "Backport Tracking"], ["authors/", "Author View"]];
 const href = path => ROOT + path + (globalThis.location?.protocol === "file:" ? "index.html" : "");
 function siteNav(current) {

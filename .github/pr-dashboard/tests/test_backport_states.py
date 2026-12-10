@@ -23,7 +23,7 @@ def tearDownModule():
 
 
 class StatesTest(unittest.TestCase):
-    """pair_state(): the first rule that applies, as numbered in classify()'s docstring."""
+    """pair_state(): the first rule that applies, as numbered in its docstring."""
 
     def st(self, sweeps, status, reverts=None, sources=None, suggested=None):
         out = bp.classify(sweeps, reverts or {}, status, sources, suggested)

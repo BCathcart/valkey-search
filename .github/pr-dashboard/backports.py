@@ -32,7 +32,6 @@ import sys
 import urllib.error
 from datetime import datetime, timedelta, timezone
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 # The review side lives in generate.py: the HTTP and GraphQL helpers and the API call count, parse_ts and is_bot,
 # shape(), fetch_pools() and PR_FIELDS for the open sweep PRs (the same cells as the reviewers page), STAGES, and
 # writing a page with the shared assets. Run as a script, this file's directory is on sys.path already.
@@ -320,8 +319,21 @@ def tracked_pairs(sweeps, on_board, suggested):
 
 
 def pair_state(n, rel, sweeps, reverts, status_now, src):
-    """(state, sweep, sweep row) of one tracked pair: the first rule that applies. The numbers are the rules of
-    classify()'s docstring; STATES is in display order, not in this order.
+    """(state, sweep, sweep row) of one tracked pair: the first rule that applies. The numbers in the code are these
+    rules; STATES is in display order, not in this order.
+      0. the PR was merged into a sweep branch: sweep-fix (a fix to the sweep, not a backport)
+      1. board status Done: backported (the page's one test for it); classify() adds closedOnly, naming the
+         sweeps when the only sweeps that listed it were closed unmerged
+      2. under Applied in the open sweep: open-sweep
+      3. under Applied in a merged sweep: merged (the board status is not Done yet), or
+         reverted when every such sweep was reverted
+      4. under Needs attention / Skipped in the open sweep: attention / skipped
+      5. board status "To be backported": waiting, or not-merged when GitHub reports the
+         source PR as open or closed (the bot cherry-picks merged PRs only)
+      6. on the board in any other status: other-status
+      7. under Applied in a closed sweep: closed (latest)
+      8. under Needs attention / Skipped in a merged or closed sweep: attention / skipped (latest)
+      9. only the bot's comment names it: suggested
 
     status_now: the PR's board status on this release's board, lower case ("" when it is not on the board or has no
     Status), or None when the board was not read. src: the source PR node ({} when not read).
@@ -386,20 +398,8 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
     sources: {source PR number: {"state", "mergedAt", "baseRefName", ...}} (may be partial).
     suggested: {source PR number: set of releases the bot's eligibility comment names}.
 
-    Returns {(number, release): {...}}. The state is the first rule that applies:
-      0. the PR was merged into a sweep branch: sweep-fix (a fix to the sweep, not a backport)
-      1. board status Done: backported (the page's one test for it); closedOnly
-         names the sweeps when the only sweeps that listed it were closed unmerged
-      2. under Applied in the open sweep: open-sweep
-      3. under Applied in a merged sweep: merged (the board status is not Done yet), or
-         reverted when every such sweep was reverted
-      4. under Needs attention / Skipped in the open sweep: attention / skipped
-      5. board status "To be backported": waiting, or not-merged when GitHub reports the
-         source PR as open or closed (the bot cherry-picks merged PRs only)
-      6. on the board in any other status: other-status
-      7. under Applied in a closed sweep: closed (latest)
-      8. under Needs attention / Skipped in a merged or closed sweep: attention / skipped (latest)
-      9. only the bot's comment names it: suggested
+    Returns {(number, release): {...}}. The state is the first rule of pair_state() that applies (numbered in its
+    docstring); closedOnly names the sweeps of a backported pair whose only sweeps were closed unmerged.
     """
     sources, suggested = sources or {}, suggested or {}
     out = {}

@@ -62,7 +62,7 @@ class TableShapeTest(unittest.TestCase):
                 " recent: FAKE.els.recentTop.innerHTML};"
                 ' FAKE.els.q.value = "#999999"; render(); out.allNone = FAKE.els.allTbl.innerHTML;'
                 " out.relNone = FAKE.els['relTbl-1.3'].innerHTML; console.log(JSON.stringify(out));")
-        got = h.page_run(backports_data(eligibility=h.EL), body)
+        got = h.backports_page(backports_data(eligibility=h.EL), body)
         for name in ("all", "rel"):
             self.assertShape(name, heads_in(got[name]), first_row(got[name]), first_row(got[name + "None"]))
         # Open sweep PRs and Recently backported: a static header, rows from the script.
@@ -75,7 +75,7 @@ class TableShapeTest(unittest.TestCase):
         raw_none["sweeps"] = raw_none["sweeps"][:1]
         with h.boards_patch():
             d = bp.build(raw_none, h.NOW, fetch=h.fake_fetch)
-        got = h.page_run(d, "console.log(JSON.stringify({open: FAKE.tbody.innerHTML, recent: FAKE.els.recentTop.innerHTML}));")
+        got = h.backports_page(d, "console.log(JSON.stringify({open: FAKE.tbody.innerHTML, recent: FAKE.els.recentTop.innerHTML}));")
         self.assertEqual(first_row("<tbody>" + got["open"]), (1, open_heads), "Open sweep PRs: the empty row spans every column")
         self.assertEqual(first_row("<tbody>" + got["recent"]), (1, recent_heads),
                          "Recently backported: the empty row spans every column")

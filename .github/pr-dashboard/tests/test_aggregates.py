@@ -65,6 +65,14 @@ class SummaryTest(unittest.TestCase):
         # A PR with both non-maintainer tags is one PR, not two.
         self.assertEqual((s["approvalTagsFirstPassOrReviewer"], s["approvalTagsMaintainerAndOther"]), (2, 0))
 
+    def test_turn_values(self):
+        # The old stages of the same fixture were review, review, approved, draft.
+        d = fixture_data()
+        self.assertEqual([(p["number"], p["stage"], p["approvals"]) for p in d["prs"]],
+                         [(1, "first", []), (2, "reviewer", []), (3, "reviewer", ["first-pass"]), (4, "draft", [])])
+        # #2: mt1 commented, then the head commit (no linked user, so the author's) answered it.
+        self.assertEqual(d["summary"]["stages"], {"draft": 1, "merge": 0, "author": 0, "first": 1, "reviewer": 2})
+
 
 class PeopleTest(unittest.TestCase):
     """people(): one queue per reviewer, its waits and counts."""
@@ -156,14 +164,6 @@ class AuthorsTest(unittest.TestCase):
 
 class ExactDurationsTest(unittest.TestCase):
     """The exact values beside the rounded days: seconds from each event to the generation time."""
-
-    def test_turn_values(self):
-        # The old stages of the same fixture were review, review, approved, draft.
-        d = fixture_data()
-        self.assertEqual([(p["number"], p["stage"], p["approvals"]) for p in d["prs"]],
-                         [(1, "first", []), (2, "reviewer", []), (3, "reviewer", ["first-pass"]), (4, "draft", [])])
-        # #2: mt1 commented, then the head commit (no linked user, so the author's) answered it.
-        self.assertEqual(d["summary"]["stages"], {"draft": 1, "merge": 0, "author": 0, "first": 1, "reviewer": 2})
 
     def test_exact_values(self):
         d = fixture_data()

@@ -4,7 +4,8 @@ prefix). It puts the generators' directory on sys.path, so a test file imports i
 Review side: node() builds a GraphQL PR node; fixture_nodes() and author_nodes() are the two PR fixtures;
 site_data() is the data a page embeds; run_page() runs a page's whole script in node on FAKE_DOM, reviewers_page()
 the Review Tracking page on site_data(). Backports side: raw_fixture() builds fetch_raw()'s answers, fake_fetch()
-answers reads by number, FakeApi stands in for the GitHub API in fetch_raw(), page_run() runs Backport Tracking."""
+answers reads by number, FakeApi stands in for the GitHub API in fetch_raw(), backports_page() runs Backport
+Tracking."""
 
 import functools
 import html
@@ -62,6 +63,15 @@ def node(number=1, author="alice", draft=False, requested=(), reviews=(), commen
          rollup="SUCCESS", mergeable="MERGEABLE", committed="2026-11-01T00:00:00Z",
          created="2026-11-01T00:00:00Z", totals=None, commit_author=None, contexts=None, parents=None,
          recent=None):
+    """A GraphQL PR node as fetch_prs() reads it, for shape().
+
+    requested: reviewer actors (user() / bot()) requested now. reviews: review() dicts. comments: PR comments (say(),
+    auto_comment()). events: [(reviewer actor, time)] review requests in the timeline. rollup: the head commit's check
+    rollup state; mergeable: GitHub's mergeable value. committed: the head commit's time; commit_author: its linked
+    user's login ("" for no linked user, None to leave the field out); parents: its parent count (2 = a merge commit);
+    contexts: the rollup's check contexts. recent: [(time, login, parents)] the recent commits. totals: totalCount
+    overrides, keys "req", "reviews", "comments", "events" (a total above the nodes listed = a truncated read).
+    """
     totals = totals or {}
     commit = {"committedDate": committed, "statusCheckRollup": {"state": rollup}}
     if commit_author is not None:
@@ -282,7 +292,7 @@ D = lambda day, hh="00": f"2026-11-{day:02d}T{hh}:00:00Z"
 
 
 OLD_ROOT_IDS = ("ago", "cards", "count", "fChecks", "fDraft", "fStage", "foot", "idle", "idleNote", "people", "poolsNote",
-                "prs", "q", "stageNote", "stages", "stale", "sub")  # every id on the reviewers page at 158b7d0, then at /
+                "prs", "q", "stageNote", "stages", "stale", "sub")  # every id of the reviewers page when it was the site root
 
 
 HOSTILE = '"><img src=x onerror=alert(1)>'
@@ -293,7 +303,7 @@ HOSTILE = '"><img src=x onerror=alert(1)>'
 TEST_BOARDS = {"1.0": 36, "1.1": 34, "1.2": 58, "1.3": 69}
 
 
-def page_run(data, body):
+def backports_page(data, body):
     """The backports page's scripts run in node on FAKE_DOM; body prints JSON."""
     return run_page("backports.html", data, body)
 
@@ -369,6 +379,12 @@ BOT = {"__typename": "Bot", "login": "valkeyrie-ops"}
 
 
 def raw_fixture(board_error=None, board_items=None, eligibility=()):
+    """fetch_raw()'s answer for backports.build(): sweeps #50 (merged) and #51 (open) on 1.3, every TEST_BOARDS board.
+
+    board_error: the boardError text; when set, no board was read. board_items: the 1.3 board's items
+    ([{"number", "status", "statusAt", "pr"}]), default four cards (#1 and #7 Done, #3 and #5 To be backported).
+    eligibility: the PRs whose bot eligibility comments were read (such as EL).
+    """
     def pr(number, base, state, body, merged=None, closed=None, author="valkeyrie-ops"):
         return {"number": number, "title": f"[backport] Backport sweep for {base}", "url": f"https://x/{number}",
                 "state": state, "body": body, "createdAt": "2026-12-01T00:00:00Z", "mergedAt": merged,

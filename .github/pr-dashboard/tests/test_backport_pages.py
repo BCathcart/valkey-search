@@ -8,8 +8,8 @@ import tempfile
 import unittest
 
 from helpers import (  # noqa: E402  (helpers puts the generators on sys.path)
-    EL, NOW, TABLES_JS, TEST_BOARDS, all_boards_renamed, board_warning, boards_patch, bp_panel, fake_fetch, needs_node,
-    page_run, raw_fixture, read_src, release_tables_data, site_data, summary_of, sweep, warnings_printed,
+    EL, NOW, TABLES_JS, TEST_BOARDS, all_boards_renamed, backports_page, board_warning, boards_patch, bp_panel, fake_fetch,
+    needs_node, raw_fixture, read_src, release_tables_data, site_data, summary_of, sweep, warnings_printed,
 )
 import backports as bp  # noqa: E402
 import generate  # noqa: E402
@@ -52,7 +52,7 @@ class BackportPageTest(unittest.TestCase):
         with warnings_printed() as warned:
             d = bp.build(raw, NOW, fetch=fake_fetch)
         self.assertEqual([w.split(" body:")[0] for w in warned], ["warning: sweep #50 (1.3, merged)"])
-        got = page_run(d,
+        got = backports_page(d,
                        "console.log(JSON.stringify({cards: FAKE.els.rels.innerHTML, fmt: FAKE.els.formatNote.textContent,"
                        " fmtHidden: FAKE.els.formatNote.hidden, nav: FAKE.els.nav.innerHTML, links: FAKE.els.boardLinks.innerHTML}));")
         self.assertIn("<b>0</b> waiting<", got["cards"])          # shown even at 0
@@ -68,7 +68,7 @@ class BackportPageTest(unittest.TestCase):
     @needs_node
     def test_no_board_status_without_the_board(self):
         d = bp.build(raw_fixture("HTTP 403 reading project 69", eligibility=EL), NOW, fetch=fake_fetch)
-        got = page_run(d, "console.log(JSON.stringify({cards: FAKE.els.rels.innerHTML}));")
+        got = backports_page(d, "console.log(JSON.stringify({cards: FAKE.els.rels.innerHTML}));")
         self.assertIn("</b> suggested<", got["cards"])
         self.assertIn("</b> sweep merged<", got["cards"])
         self.assertNotIn("not on the board", got["cards"])
@@ -78,7 +78,7 @@ class BackportPageTest(unittest.TestCase):
         # The suggested pill's tooltip states no board status either.
         js = ("const r = DATA.rows.find(r => r.state === 'suggested'); console.log(JSON.stringify({tip: stateTip(r),"
               " merged: stateTip(DATA.rows.find(r => r.state === 'merged'))}));")
-        tips = page_run(d, js)
+        tips = backports_page(d, js)
         for t in tips.values():
             self.assertNotIn("not on the board", t)
             self.assertNotIn("is not Done", t)
@@ -96,7 +96,7 @@ class BackportPageTest(unittest.TestCase):
                                  "mergedAt": "2026-11-01T00:00:00Z", "baseRefName": "main", "author": None}})
         raw["sweeps"][0]["body"] += "".join(f"| #{n} | t | |\n" for n in range(100, 125))
         d = bp.build(raw, NOW, fetch=fake_fetch)
-        got = page_run(d, "console.log(JSON.stringify({top: FAKE.els.recentTop.innerHTML, more: FAKE.els.recentMore.innerHTML,"
+        got = backports_page(d, "console.log(JSON.stringify({top: FAKE.els.recentTop.innerHTML, more: FAKE.els.recentMore.innerHTML,"
                           " fold: FAKE.els.recentFold.hidden, btn: FAKE.els.recentToggle.textContent,"
                           " tip: stateTip(DATA.rows.find(r => r.number === 3))}));")
         self.assertEqual((got["top"].count("<tr>"), got["more"].count("<tr>")), (20, 6))
@@ -110,7 +110,7 @@ class BackportPageTest(unittest.TestCase):
         hostile = '9.9"><img src=x onerror="alert(1)">'
         d = json.loads(json.dumps(release_tables_data()).replace('"1.1"', json.dumps(hostile)))
         self.assertIn(hostile, d["releases"])
-        got = page_run(d, 'const before = FAKE.els.allTbl.innerHTML; sortBy("all", "s" + %s);'
+        got = backports_page(d, 'const before = FAKE.els.allTbl.innerHTML; sortBy("all", "s" + %s);'
                           ' console.log(JSON.stringify({before, after: FAKE.els.allTbl.innerHTML, sections: FAKE.els.rels.innerHTML}));'
                        % json.dumps(hostile))
         key = 'data-k="s9.9&quot;&gt;&lt;img src=x onerror=&quot;alert(1)&quot;&gt;"'
@@ -122,7 +122,7 @@ class BackportPageTest(unittest.TestCase):
     @needs_node
     def test_per_release_and_across_tables_add_up(self):
         d = release_tables_data()
-        got = page_run(d, TABLES_JS)
+        got = backports_page(d, TABLES_JS)
         self.assertEqual(got["rels"], ["1.3", "1.2", "1.1", "1.0"])  # newest first
         st = got["start"]
         unfinished = [(r["number"], r["release"]) for r in d["rows"] if r["state"] != "backported"]
@@ -162,7 +162,7 @@ class BackportPageTest(unittest.TestCase):
     @needs_node
     def test_tables_without_the_boards(self):
         d = release_tables_data(boards=False)
-        got = page_run(d, TABLES_JS)
+        got = backports_page(d, TABLES_JS)
         st = got["start"]
         self.assertEqual(sum(len(v or []) for v in st["rel"].values()), d["overview"]["unfinished"])
         self.assertEqual(st["rel"]["1.0"], [9])
@@ -201,7 +201,7 @@ class BackportPageTest(unittest.TestCase):
     @needs_node
     def test_no_card_on_the_page(self):
         for d in (release_tables_data(), release_tables_data(boards=False)):
-            got = page_run(d, "console.log(JSON.stringify(Object.values(FAKE.els).map(e => e.innerHTML + ' ' + e.textContent)"
+            got = backports_page(d, "console.log(JSON.stringify(Object.values(FAKE.els).map(e => e.innerHTML + ' ' + e.textContent)"
                               ".concat(DATA.rows.map(stateTip))));")
             static = re.sub(r"<script>.*?</script>", "", read_src("backports.html"), flags=re.S)
             # The README names the renamed data fields once, in quotes; that is the only "card" left there.
@@ -243,7 +243,7 @@ class BackportPageTest(unittest.TestCase):
                 d = bp.build(r, NOW, fetch=fake_fetch)
             self.assertEqual(warned, [board_warning(rel, TEST_BOARDS[rel], d["boardProblems"][rel]) for rel in unread])
             self.assertEqual(d["overview"]["unreadBoards"], unread)
-            got = page_run(d, "console.log(JSON.stringify({tips: DATA.rows.filter(r => r.state !== 'backported')"
+            got = backports_page(d, "console.log(JSON.stringify({tips: DATA.rows.filter(r => r.state !== 'backported')"
                               ".map(r => [r.release, r.state, stateTip(r)]), cards: FAKE.els.rels.innerHTML}));")
             states = {s for rel, s, _ in got["tips"] if rel in unread}
             self.assertTrue(({"merged", "closed", "reverted"} if len(unread) > 1 else {"reverted"}) <= states, states)
@@ -279,7 +279,7 @@ class HomeBackportsTest(unittest.TestCase):
             summary = generate.read_backports(out)
         data = {k: site_data()[k] for k in generate.SITE_PAGES[0][2] if k != "backports"} | {"backports": summary}
         main = bp_panel(data)
-        page = page_run(d, "console.log(JSON.stringify({count: FAKE.els.count.textContent, tables: Object.keys(TABLES),"
+        page = backports_page(d, "console.log(JSON.stringify({count: FAKE.els.count.textContent, tables: Object.keys(TABLES),"
                            " rows: Object.fromEntries(DATA.releases.map(r => [r, Math.max(0, ((FAKE.els['relTbl-' + r]?.innerHTML || '').match(/<tr>/g) || []).length - 1)]))}));")
         return main, page, d
 
@@ -351,7 +351,7 @@ class HomeBackportsTest(unittest.TestCase):
             self.assertEqual(sum(page["rows"].values()), int(n))
             self.assertEqual((short, tip), ("not backported yet", label))
             self.assertIn("not read, so ", main["note"])
-            got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent, s: FAKE.els.unfinSub.textContent}));")
+            got = backports_page(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent, s: FAKE.els.unfinSub.textContent}));")
             self.assertEqual(got["t"], label[0].upper() + label[1:])
             self.assertIn(f"plus every tracked pair of {' and '.join(unread)}: ", got["s"])
             self.assertIn("so the page cannot say which of those are Done", got["s"])
@@ -360,7 +360,7 @@ class HomeBackportsTest(unittest.TestCase):
         self.assertEqual(main["nums"][0][2], "not backported yet (board status not Done)")
         main, _, d = self.main_and_backports(raw_fixture("HTTP 403", eligibility=EL))
         self.assertEqual(main["nums"][0][1:], ("tracked backports", "tracked (boards not read, so Done pairs are included)"))
-        got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent}));")
+        got = backports_page(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent}));")
         self.assertEqual(got["t"], "Tracked backports (boards not read)")
 
     @needs_node
@@ -395,8 +395,7 @@ class HomeBackportsTest(unittest.TestCase):
     def test_backports_page_loads_the_versioned_site_assets(self):
         with tempfile.TemporaryDirectory() as out:
             generate.write_assets(out)
-            with open(os.path.join(bp.HERE, "backports.html"), encoding="utf-8") as f:
-                page = generate.version_assets(f.read(), generate.asset_versions())
+            page = generate.version_assets(read_src("backports.html"), generate.asset_versions())
             for name, v in generate.asset_versions().items():
                 self.assertIn(f'"../assets/{name}?v={v}"', page)
                 self.assertTrue(os.path.exists(os.path.join(out, "assets", name)))
