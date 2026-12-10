@@ -50,10 +50,11 @@ const unread = BS && !BS.boardsRead ? BS.unreadBoards : [];
 const bpNumber = !BS ? null : BS.anyBoardRead ? [BS.unfinished, bpUnfinishedLabel(unread), !unread.length ? ""
     : `board${unread.length > 1 ? "s" : ""} ${andList(unread)} not read, so ${unread.length > 1 ? "their" : "its"} pairs count here whatever their card says`]
   : [BS.unfinished, "tracked (boards not read, so Done pairs are included)", ""];
+// The counts only; what was not read is said once, in the note under the Backports card.
 const bpText = !BS ? "Backport progress for each release branch. Its numbers were not available when this page was built."
   : `Backport progress for each release branch: ${pairs(BS.pairs)} tracked across ${BS.releases} release branches, `
-    + (BS.anyBoardRead ? `${bpNumber[0]} ${esc(bpNumber[1])}` : "the boards were not read, so the page cannot say which are backported")
-    + `, ${nPRs(BS.openSweeps).replace("PR", "open sweep PR")}.`;
+    + (BS.boardsRead ? `${bpNumber[0]} ${esc(bpNumber[1])}, ` : BS.anyBoardRead ? `${bpNumber[0]} not known to be backported, ` : "")
+    + `${nPRs(BS.openSweeps).replace("PR", "open sweep PR")}.`;
 // One card per dashboard: what the page answers.
 const LINKS = [
   ["reviewers/", "Reviewers", "Each human reviewer's queue: every PR they are on, how many await them (not approved by them), how long the requested ones have waited, and every open PR in one table with its status."],
@@ -67,7 +68,8 @@ drawCards(MAIN_CARDS, "Each card counts PRs on its own, so one PR can be in seve
 $("bpCards").innerHTML = bpNumber ? `<div class="card" role="group" aria-label="${esc(bpNumber[1])}"><div class="v"><a href="${href("backports/")}">${bpNumber[0]}</a></div><div class="k">${esc(bpNumber[1])}</div></div>` : "";
 $("bpNote").textContent = !BS ? "The backports data of this run could not be read, so no backports number is shown."
   : `The same number as the row count of the first table on the backports page, from its data generated ${BP.generatedAt}`
-    + (BP.boardError ? ` (boards not read: ${BP.boardError}).` : !bpNumber[2] ? "." : `; ${bpNumber[2]}.`);
+    + (BP.boardError ? ` (boards not read: ${BP.boardError}).` : bpNumber[2] ? `; ${bpNumber[2]}.`
+      : BS.anyBoardRead ? "." : "; no board was used: see the note on the backports page.");
 $("foot").innerHTML = `Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>.`;
 </script>
 </body>

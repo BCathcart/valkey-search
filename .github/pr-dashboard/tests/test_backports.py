@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import backports as bp  # noqa: E402
 import generate  # noqa: E402
-from test_generate import needs_node, run_page, site_data  # noqa: E402
+from test_generate import needs_node, read_src, run_page, site_data  # noqa: E402
 
 
 def page_run(data, body):
@@ -284,6 +284,15 @@ def raw_fixture(board_error=None, board_items=None, eligibility=()):
     board["1.3"] = {"project": 69, "title": "b", "url": "https://x/b", "items": items}
     return {"repo": "o/r", "sweeps": sweeps, "reverts": [], "eligibility": list(eligibility),
             "boards": {} if board_error else board, "boardError": board_error}
+
+
+def all_boards_renamed(raw):
+    """Every board read, with its option "Done" renamed "Finished", so every board fails the format check."""
+    for b in raw["boards"].values():
+        b["statusOptions"] = ["To be backported", "Finished"]
+        for it in b["items"]:
+            it["status"] = "Finished" if it["status"] == "Done" else it["status"]
+    return raw
 
 
 def fake_fetch(nums, fields):
@@ -657,17 +666,26 @@ class Join(unittest.TestCase):
 
     @needs_node
     def test_c2_number_matches_with_and_without_boards(self):
-        for raw, words in ((raw_fixture(eligibility=EL), "not backported yet (card not Done)"),
-                           (raw_fixture("HTTP 403", eligibility=EL), "tracked (boards not read")):
+        gen = r"from its data generated \d{4}-\d\d-\d\d \d\d:\d\d UTC"
+        for raw, words, note in (
+                (raw_fixture(eligibility=EL), "not backported yet (card not Done)", gen + r"\.$"),
+                (raw_fixture("HTTP 403", eligibility=EL), "tracked (boards not read", gen + r" \(boards not read: HTTP 403\)\.$"),
+                # Every board read, none passed the format check ("Done" renamed): no boardError, no board used.
+                (all_boards_renamed(raw_fixture(eligibility=EL)), "tracked (boards not read",
+                 gen + "; no board was used: see the note on the backports page\\.$")):
             main, page, d = self.main_and_backports(raw)
             n = re.search(r'<div class="v"><a href="\./backports/">(\d+)</a></div>', main["card"]).group(1)
             self.assertEqual(page["count"], f"{n} of {n} rows")
             self.assertIn(words, main["card"])
-            self.assertIn(f"{d['overview']['pairs']} (source PR, release) pairs tracked", main["links"])
-            self.assertIn(d["generatedAt"], main["note"])
-            if not d["overview"]["anyBoardRead"]:
-                self.assertIn("the boards were not read, so the page cannot say which are backported", main["links"])
-                self.assertNotIn("not backported yet", main["links"])
+            self.assertRegex(main["note"], note)
+            self.assertNotIn("undefined", main["note"])
+            # The link card gives the counts; what was not read is said only in the note.
+            pairs = f"{d['overview']['pairs']} (source PR, release) pairs tracked across 4 release branches, "
+            if d["overview"]["anyBoardRead"]:
+                self.assertIn(f"{pairs}{n} not backported yet (card not Done), 1 open sweep PR.", main["links"])
+            else:
+                self.assertIn(f"{pairs}1 open sweep PR.", main["links"])
+                self.assertNotIn("not read", main["links"])
 
     def test_c2_missing_or_malformed_backports_data(self):
         with tempfile.TemporaryDirectory() as out:
@@ -704,7 +722,8 @@ class Join(unittest.TestCase):
             n = re.search(r'<div class="v"><a href="\./backports/">(\d+)</a></div>', main["card"]).group(1)
             self.assertEqual(page["count"], f"{n} of {n} rows")
             self.assertIn(f'<div class="k">{label}</div>', main["card"])
-            self.assertIn(f"{n} {label}, ", main["links"])
+            self.assertIn(f"{n} not known to be backported, 1 open sweep PR.", main["links"])
+            self.assertNotIn("not read", main["links"])
             self.assertIn("not read, so ", main["note"])
             got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent, s: FAKE.els.unfinSub.textContent}));")
             self.assertEqual(got["t"], label[0].upper() + label[1:])
@@ -717,6 +736,55 @@ class Join(unittest.TestCase):
         self.assertIn('<div class="k">tracked (boards not read, so Done pairs are included)</div>', main["card"])
         got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent}));")
         self.assertEqual(got["t"], "Tracked backports (boards not read)")
+
+    @needs_node
+    def test_no_card_fact_for_rows_of_an_unread_release(self):
+        """Every board failed the check, or only 1.2 did: no legend entry or tooltip states a card fact for its rows."""
+        def raw():
+            r = raw_fixture(eligibility=EL)
+            sweep = r["sweeps"][0]
+            # 1.3: #7 (card Done) only in a closed sweep. 1.2: #9 (card Done) in a merged sweep that was reverted.
+            r["sweeps"].append(dict(sweep, number=52, state="CLOSED", mergedAt=None, closedAt="2026-12-06T00:00:00Z",
+                                    body="## Applied\n| #7 | seven | |\n"))
+            r["sweeps"].append(dict(sweep, number=53, baseRefName="1.2", headRefName="agent/backport/sweep/1.2",
+                                    title="[backport] Backport sweep for 1.2", body="## Applied\n| #9 | nine | |\n| #6 | six | |\n"))
+            r["reverts"] = [{"number": 54, "url": "https://x/54", "mergedAt": "2026-12-07T00:00:00Z", "baseRefName": "1.2",
+                             "headRefName": "revert-53-agent/backport/sweep/1.2"}]
+            done = lambda n: {"number": n, "status": "Done", "statusAt": "2026-12-06T00:00:00Z", "pr": {
+                "number": n, "title": f"t{n}", "url": f"https://x/{n}", "state": "MERGED", "mergedAt": "2026-12-01T00:00:00Z",
+                "baseRefName": "main", "author": None}}
+            r["boards"]["1.2"]["items"] = [done(9), done(6)]
+            for b in r["boards"].values():
+                b["statusOptions"] = ["To be backported", "Done"]
+            return r
+        partial = raw()
+        partial["boards"]["1.2"]["statusOptions"] = ["Todo", "Complete"]
+        legend = re.search(r'<details class="legend">(.*?)</details>', read_src("backports.html"), re.S).group(1)
+        entries = dict(re.findall(r"<dt>(.*?)</dt><dd>(.*?)</dd>", legend))
+        # A card fact the page states; "cannot say what its card says" is the statement that it cannot.
+        fact = re.compile(r"card[: ]|card does not say|Card says|Card status|says Done|no card on", re.I)
+        for r, unread in ((all_boards_renamed(raw()), ["1.0", "1.1", "1.2", "1.3"]), (partial, ["1.2"])):
+            d = bp.build(r, NOW, fetch=fake_fetch)
+            self.assertEqual(d["overview"]["unreadBoards"], unread)
+            got = page_run(d, "console.log(JSON.stringify({tips: DATA.rows.filter(r => r.state !== 'backported')"
+                              ".map(r => [r.release, r.state, stateTip(r)]), cards: FAKE.els.cards.innerHTML}));")
+            states = {s for rel, s, _ in got["tips"] if rel in unread}
+            self.assertTrue(({"merged", "closed", "reverted"} if len(unread) > 1 else {"reverted"}) <= states, states)
+            for rel, state, tip in got["tips"]:
+                if rel in unread:
+                    self.assertIsNone(fact.search(tip.replace("cannot say what its card says", "")), tip)
+                    self.assertIn("the board was not read", tip)
+            for rel in unread:
+                card = re.search(rf'aria-label="Release {re.escape(rel)}">(.*?)</div>', got["cards"], re.S).group(1)
+                for tip in re.findall(r'title="([^"]*)"', card):
+                    self.assertIsNone(fact.search(tip.replace("cannot say what the card says", "")), tip)
+            # The legend entry of every state an unread release's rows can have covers the board not being read.
+            for state in states:
+                dd = entries[{"merged": "sweep merged", "closed": "sweep closed", "open-sweep": "in open sweep #N",
+                              "attention": "needs attention"}.get(state, state)]
+                if re.search(r"card does not say Done|says Done", dd):
+                    self.assertIn("the board was not read", dd, state)
+            self.assertIn("whose board was not read is never called backported", entries["backported"])
 
     def test_boards_read_needs_every_configured_board(self):
         raw = raw_fixture()
