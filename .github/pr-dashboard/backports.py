@@ -2,7 +2,7 @@
 """Build the backport progress page (backports/index.html plus backports/data.json).
 
 The backport bot (valkey-ci-agent, running as the GitHub App valkeyrie-ops)
-cherry-picks merged PRs whose card on a release's organisation project board
+cherry-picks merged PRs whose board status on a release's organisation project board
 has Status "To be backported", and opens one "[backport] Backport sweep for
 <release>" PR per release from agent/backport/sweep/<release>. This page joins
 four sources per release branch:
@@ -14,8 +14,8 @@ four sources per release branch:
   projects; without one the page says so and shows everything else).
 
 A (source PR, release) pair is tracked when the bot's comment names the
-release, its card on that board says "To be backported", or a sweep lists it.
-It counts as backported only when its card on that board says "Done".
+release, its board status on that board is "To be backported", or a sweep lists
+it. It counts as backported only when its board status on that board is "Done".
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO (default
 valkey-io/valkey-search), PROJECT_TOKEN (optional: the token that reads the
@@ -52,12 +52,12 @@ RECENT_DAYS = 30
 RECENT_SHOWN = 20
 # The bot's eligibility comments are read on PRs merged into the default branch in the last WINDOW_DAYS days
 # (the bot itself finds PRs this way, eligibility.py: is:merged base:<default> merged:<window>), and on every
-# older PR a card or a sweep tracks. A suggestion on an older PR that nothing else tracks is not shown.
+# older PR a board or a sweep tracks. A suggestion on an older PR that nothing else tracks is not shown.
 WINDOW_DAYS = 120
 # The search API returns at most this many results per query.
 SEARCH_CAP = 1000
 
-STATES = ("suggested", "waiting", "not-merged", "other-card", "open-sweep", "merged", "attention", "skipped",
+STATES = ("suggested", "waiting", "not-merged", "other-status", "open-sweep", "merged", "attention", "skipped",
           "reverted", "closed", "backported")
 DONE = "done"
 SECTIONS = {"## applied": "applied", "## skipped": "skipped", "## needs attention": "attention"}
@@ -307,27 +307,27 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
     sweeps: list of {"number", "release", "state" (open/merged/closed), "at" (time
       merged, closed or opened), "rows" (parse_sweep_body output)}.
     reverts: {sweep number: revert PR {"number", "mergedAt"}}.
-    status: {release: {source PR number: {"status": the card's Status value,
+    status: {release: {source PR number: {"status": the PR's board status,
       "at": when that value was set}}} for the releases whose board was read; a
       release missing here (or status None) has no board data, so none of its
       rows is called waiting or backported.
     sources: {source PR number: {"state", "mergedAt", "baseRefName", ...}} (may be partial).
     suggested: {source PR number: set of releases the bot's eligibility comment names}.
 
-    In scope: a pair the bot's comment names, a card that says "To be
-    backported", or a pair a sweep body lists. A Done card alone is not in
+    In scope: a pair the bot's comment names, board status "To be
+    backported", or a pair a sweep body lists. Board status Done alone is not in
     scope: the boards also hold PRs that were simply part of the release.
     Returns {(number, release): {...}}. First rule that applies:
       0. the PR was merged into a sweep branch: sweep-fix (a fix to the sweep, not a backport)
-      1. its card says Done: backported (the page's one test for it); closedOnly
+      1. board status Done: backported (the page's one test for it); closedOnly
          names the sweeps when the only sweeps that listed it were closed unmerged
       2. under Applied in the open sweep: open-sweep
-      3. under Applied in a merged sweep: merged (the card is not Done yet), or
+      3. under Applied in a merged sweep: merged (the board status is not Done yet), or
          reverted when every such sweep was reverted
       4. under Needs attention / Skipped in the open sweep: attention / skipped
-      5. card "To be backported": waiting, or not-merged when GitHub reports the
+      5. board status "To be backported": waiting, or not-merged when GitHub reports the
          source PR as open or closed (the bot cherry-picks merged PRs only)
-      6. a card in any other status: other-card
+      6. on the board in any other status: other-status
       7. under Applied in a closed sweep: closed (latest)
       8. under Needs attention / Skipped in a merged or closed sweep: attention / skipped (latest)
       9. only the bot's comment names it: suggested
@@ -337,8 +337,8 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
     for s in sweeps:
         for sec in ("applied", "skipped", "attention"):
             keys.update((r["number"], s["release"]) for r in s["rows"][sec])
-    for rel, cards in (status or {}).items():
-        keys.update((n, rel) for n, c in cards.items() if norm(c.get("status")) == MARKED)
+    for rel, on_board in (status or {}).items():
+        keys.update((n, rel) for n, c in on_board.items() if norm(c.get("status")) == MARKED)
     for n, rels in suggested.items():
         keys.update((n, rel) for rel in rels)
 
@@ -351,7 +351,7 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
     for n, rel in keys:
         read = status is not None and rel in status
         c = (status[rel].get(n) if read else None) or {}
-        card = norm(c.get("status")) if read else None  # "" = no card, or a card without a Status
+        status_now = norm(c.get("status")) if read else None  # "" = not on the board, or on it without a Status
         src = sources.get(n) or {}
         listed = [s for s in sweeps if s["release"] == rel
                   and any(r["number"] == n for sec in s["rows"].values() for r in sec)]
@@ -362,7 +362,7 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
         res = None
         if (src.get("baseRefName") or "").startswith(SWEEP_HEAD):
             res = ("sweep-fix",) + latest(rel, ("open", "merged", "closed"), "applied", n)
-        if not res and card == DONE:
+        if not res and status_now == DONE:
             res = ("backported",) + (newest(live) if live else (None, None))
         if not res:
             s, r = latest(rel, ("open",), "applied", n)
@@ -375,11 +375,11 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
                 s, r = latest(rel, ("open",), sec, n)
                 if s:
                     res = (state, s, r)
-        if not res and card == MARKED:
+        if not res and status_now == MARKED:
             unmerged = src.get("state") in ("OPEN", "CLOSED") and not src.get("mergedAt")
             res = ("not-merged" if unmerged else "waiting", None, None)
-        if not res and card:
-            res = ("other-card", None, None)
+        if not res and status_now:
+            res = ("other-status", None, None)
         if not res:
             s, r = latest(rel, ("closed",), "applied", n)
             if s:
@@ -399,8 +399,8 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
             "revert": reverts.get(s["number"], {}).get("number") if s and state == "reverted" else None,
             "outcome": (r or {}).get("outcome"), "detail": (r or {}).get("detail"),
             "rowTitle": (r or {}).get("title"),
-            "marked": None if not read else card == MARKED,
-            "card": None if not read else c.get("status"), "cardAt": c.get("at") if read else None,
+            "marked": None if not read else status_now == MARKED,
+            "boardStatus": None if not read else c.get("status"), "boardStatusAt": c.get("at") if read else None,
             "boardRead": read, "suggested": rel in suggested.get(n, ()), "closedOnly": closed_only,
             "listedIn": [{"number": x["number"], "state": x["state"]} for x in sorted(listed, key=lambda x: x["number"])],
         }
@@ -423,7 +423,7 @@ def search_all(token, q, query=SWEEP_SEARCH, counts=None):
 
 
 def fetch_board(token, number, repo_full):
-    """(title, url, [{"number", "status", "statusAt", "updatedAt", "pr"}]) for PR cards of repo_full.
+    """(title, url, [{"number", "status", "statusAt", "updatedAt", "pr"}]) for the PRs of repo_full on the board.
 
     Raises BoardUnavailable when the token may not read organisation projects;
     any other failure (5xx after retries, network) propagates and fails the run.
@@ -471,7 +471,7 @@ def board_problem(items, options=()):
     None when the board has no single-select "Status" field, or () when they
     were not read (old raw data). The bot compares the values
     case-insensitively, so a missing "To be backported" or "Done" option means
-    the bot's own values changed, even while old cards still hold one of them.
+    the bot's own values changed, even while PRs on the board still hold one of them.
     fieldValueByName(name:"Status") returns null for every item when the field
     is missing or renamed; no item with a known value means the values changed.
     """
@@ -486,9 +486,9 @@ def board_problem(items, options=()):
     if not items:
         return None
     if all(it.get("status") is None for it in items):
-        return 'no card has a "Status" value (the field may be missing or renamed)'
+        return 'no PR on the board has a "Status" value (the field may be missing or renamed)'
     if not any(norm(it.get("status")) in (MARKED, DONE) for it in items):
-        return 'no card says "To be backported" or "Done" (the Status values may have been renamed)'
+        return 'no PR on the board has board status "To be backported" or "Done" (the Status values may have been renamed)'
     return None
 
 
@@ -508,7 +508,7 @@ NO_PROJECT_TOKEN = "no PROJECT_TOKEN was given to this run"
 
 
 def tracked_numbers(sweeps, boards):
-    """Source PRs a sweep body lists or a card marks "To be backported" (raw API answers, before build)."""
+    """Source PRs a sweep body lists or that have board status "To be backported" (raw API answers, before build)."""
     nums = set()
     for pr in sweeps:
         if release_of(pr):
@@ -542,7 +542,7 @@ def fetch_raw(token, owner, repo, board_token, now):
               file=sys.stderr)
     # The bot's eligibility comments, found the way the bot finds PRs (eligibility.py: merged into the default
     # branch in a time window), one search page per 50 PRs with their last 100 comments. Not commenter:, which
-    # misses most of them. Then the same comments of every older PR a sweep or a card tracks, 40 per call.
+    # misses most of them. Then the same comments of every older PR a sweep or a board tracks, 40 per call.
     default = generate.graphql(token, "query($o:String!,$r:String!){repository(owner:$o,name:$r){defaultBranchRef{name}}}",
                                {"o": owner, "r": repo})["repository"]["defaultBranchRef"]["name"]
     since = (now - timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%d")
@@ -611,7 +611,7 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             status[rel] = {it["number"]: {"status": it["status"], "at": it.get("statusAt")} for it in b["items"]}
 
     numbers = {r["number"] for s in sweeps for sec in s["rows"].values() for r in sec} | set(sugg)
-    numbers |= {n for cards in (status or {}).values() for n, c in cards.items() if norm(c["status"]) == MARKED}
+    numbers |= {n for on_board in (status or {}).values() for n, c in on_board.items() if norm(c["status"]) == MARKED}
     sources = dict(board_prs)
     need = numbers - set(sources)
     sources.update(fetch(need, SOURCE_FIELDS) if need else {})
@@ -649,14 +649,14 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             p["skipped"] = [r["number"] for r in sw["rows"]["skipped"]]
             open_prs.append(p)
 
-    # Recently backported: rows whose card says Done, by the time the Status value
+    # Recently backported: rows whose board status is Done, by the time the Status value
     # was last set (the closest the API gives to "became Done"). A Done pair whose
     # only sweeps were closed unmerged stays listed whatever its age, so its caveat
     # cannot leave the page while the pair still counts as backported.
     cutoff = now - timedelta(days=RECENT_DAYS)
-    in_window = lambda r: bool(r["cardAt"]) and generate.parse_ts(r["cardAt"]) >= cutoff
+    in_window = lambda r: bool(r["boardStatusAt"]) and generate.parse_ts(r["boardStatusAt"]) >= cutoff
     recent = sorted((r for r in rows if r["state"] == "backported" and (in_window(r) or r["closedOnly"])),
-                    key=lambda r: r["cardAt"] or "", reverse=True)
+                    key=lambda r: r["boardStatusAt"] or "", reverse=True)
 
     releases = sorted({s["release"] for s in sweeps} | set(BOARDS) | {r["release"] for r in rows},
                       key=lambda r: [int(x) if x.isdigit() else 0 for x in r.split(".")])
@@ -665,14 +665,14 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
     for rel in releases:
         rr = [r for r in rows if r["release"] == rel]
         ss = [s for s in sweeps if s["release"] == rel]
-        cards = (status or {}).get(rel)
+        on_board = (status or {}).get(rel)  # {PR number: its board status}, None when the board was not used
         per[rel] = {
             "states": {k: sum(1 for r in rr if r["state"] == k) for k in STATES},
-            "boardRead": cards is not None, "boardProblem": board_problems.get(rel),
-            "marked": None if cards is None else sum(1 for c in cards.values() if norm(c["status"]) == MARKED),
+            "boardRead": on_board is not None, "boardProblem": board_problems.get(rel),
+            "marked": None if on_board is None else sum(1 for c in on_board.values() if norm(c["status"]) == MARKED),
             "suggested": sum(1 for r in rr if r["suggested"]),
-            "doneOutOfScope": None if cards is None else sum(
-                1 for n, c in cards.items() if norm(c["status"]) == DONE and (n, rel) not in in_scope),
+            "doneOutOfScope": None if on_board is None else sum(
+                1 for n, c in on_board.items() if norm(c["status"]) == DONE and (n, rel) not in in_scope),
             "openSweeps": [s["number"] for s in ss if s["state"] == "open"],
             "mergedSweeps": sum(1 for s in ss if s["state"] == "merged"),
             "closedSweeps": sum(1 for s in ss if s["state"] == "closed"),
@@ -683,7 +683,7 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             "boardUrl": https((raw["boards"].get(rel) or {}).get("url")),
         }
     unfinished = [r for r in rows if r["state"] != "backported"]
-    # Releases with a board configured whose cards this run did not use (not read, missing, or failed the check).
+    # Releases with a board configured whose board status this run did not use (not read, missing, or failed the check).
     unread = [rel for rel in releases if not per[rel]["boardRead"] and per[rel]["project"]]
     return {
         "repo": raw.get("repo"), "generatedAt": now.strftime("%Y-%m-%d %H:%M UTC"),

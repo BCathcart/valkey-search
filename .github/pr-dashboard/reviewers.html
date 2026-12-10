@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>valkey-search PR review queue</title>
+<title>valkey-search Review Tracking</title>
 <link rel="stylesheet" href="../assets/shared.css">
 </head>
 <body>
 <nav class="site" id="nav" aria-label="Dashboards"></nav>
-<h1>valkey-search PR review queue</h1>
+<h1>valkey-search Review Tracking</h1>
 <p class="sub" id="sub"></p>
 <p class="stale" id="stale" role="alert" hidden></p>
 
@@ -72,7 +72,7 @@ const ROOT = "../";
 </script>
 <script src="../assets/shared.js"></script>
 <script>
-siteNav("Reviewers");
+siteNav("Review Tracking");
 // Header, freshness and top-level stats (shared.js).
 freshLine(`Open pull requests in <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>.`);
 $("poolsNote").hidden = !DATA.poolsMissing;

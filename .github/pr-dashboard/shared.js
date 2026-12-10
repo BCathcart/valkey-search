@@ -1,4 +1,4 @@
-// Shared by every page of the dashboard site (main, reviewers, authors), so the pages cannot drift.
+// Shared by every page of the dashboard site (Home, Review Tracking, Backport Tracking, Author View), so the pages cannot drift.
 // Each page defines DATA (its data, filled in by generate.py) and ROOT (the relative path from the page to the
 // site root, "./" or "../") in a script before this file, and its own code after it.
 const $ = id => document.getElementById(id);
@@ -34,9 +34,9 @@ const nPRs = n => `${n} ${n === 1 ? "PR" : "PRs"}`;
 const nPRsHave = n => `${nPRs(n)} ${n === 1 ? "has" : "have"}`;
 // "1.3", "1.2 and 1.3", "1.1, 1.2 and 1.3".
 const andList = xs => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join("");
-// The backports count with some release boards read and others not (overview.unreadBoards): the main page and the
-// backports page use these words, which say nothing about the cards of the unread releases' pairs.
-const BP_UNFINISHED = "not backported yet (card not Done)";
+// The backports count with some release boards read and others not (overview.unreadBoards): Home and Backport
+// Tracking use these words, which say nothing about the board status of the unread releases' pairs.
+const BP_UNFINISHED = "not backported yet (board status not Done)";
 const bpUnfinishedLabel = unread => !unread.length ? BP_UNFINISHED
   : `${BP_UNFINISHED}, plus every tracked pair of ${andList(unread)} (board${unread.length > 1 ? "s" : ""} not read)`;
 const prLink = p => `<a href="${esc(p.url)}">#${p.number}</a>`;
@@ -52,7 +52,7 @@ function checksCell(p) {
   const n = p.checks === "fail" && p.failedChecks ? p.failedChecks : 0;
   let h;
   if (n && p.checksNeedAction)
-    h = `<span class="pill warn" title="${n} check${n > 1 ? "s are" : " is"} waiting for someone to act (for example DCO or a workflow approval). The PR is still counted under failing CI in the cards and filters.">CI needs action (${n})</span>`;
+    h = `<span class="pill warn" title="${n} check${n > 1 ? "s are" : " is"} waiting for someone to act (for example DCO or a workflow approval). The PR is still counted as failing CI.">CI needs action (${n})</span>`;
   else
     h = `<span class="pill ${cls}" title="${n ? `${n} check${n > 1 ? "s" : ""} failed, timed out, ${n > 1 ? "were" : "was"} cancelled or need${n > 1 ? "" : "s"} action` : tip}">${label}${n ? ` (${n})` : ""}</span>`;
   if (p.conflict) h += `<span class="pill bad" title="GitHub reports a merge conflict with the base branch">merge conflict</span>`;
@@ -87,7 +87,8 @@ const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Onl
 
 // Site navigation, the same on every page; current: the label of this page. A folder link opened from a local
 // folder (file://) shows a directory listing, so there the links name index.html.
-const PAGES = [["", "Home"], ["reviewers/", "Reviewers"], ["authors/", "Authors"], ["backports/", "Backports"]];
+// In the order the user asked for: Home, Review Tracking, Backport Tracking, Author View (the least important).
+const PAGES = [["", "Home"], ["reviewers/", "Review Tracking"], ["backports/", "Backport Tracking"], ["authors/", "Author View"]];
 const href = path => ROOT + path + (globalThis.location?.protocol === "file:" ? "index.html" : "");
 function siteNav(current) {
   $("nav").innerHTML = PAGES.map(([path, label]) =>
@@ -109,7 +110,7 @@ function freshness() {
   st.textContent = `This page is ${$("ago").textContent.replace(" ago", "")} old. It normally refreshes every 20 minutes, so the update job may be failing.`;
 }
 
-// Headline cards: the same row on the main page and the reviewers page.
+// Headline cards of Review Tracking; Home shows four of their numbers.
 const S = DATA.summary;
 const cards = !S ? [] : [
   [S.open, "open PRs"],
@@ -125,8 +126,6 @@ const cards = !S ? [] : [
   [S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
   [dur(S.medianIdleHumanSeconds), "median idle (human)"],
 ];
-// Indexes of the main page's five cards: open PRs, median age, needs first review, failing CI, merge conflicts.
-const MAIN_CARDS = [0, 1, 6, 8, 9];
 // Said under the cards on every page that shows them.
 const CARDS_NOTE = !S ? "" : `Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). `
   + `Drafts, the three "waiting on" cards and needs first review are turns: they never overlap and add up to the ${nPRs(S.open).replace(/ /, " open ")}. `

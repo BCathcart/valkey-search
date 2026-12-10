@@ -3,6 +3,7 @@
 import functools
 import hashlib
 import io
+import html
 import json
 import os
 import re
@@ -1102,7 +1103,7 @@ def run_page(template, data, body, root="../", pre=""):
 
 class SiteTest(unittest.TestCase):
     """The site layout: main page, reviewers page, shared assets, one data.json, relative links."""
-    PAGES = {"main.html": ("./", "Home"), "reviewers.html": ("../", "Reviewers"), "authors.html": ("../", "Authors")}
+    PAGES = {"main.html": ("./", "Home"), "reviewers.html": ("../", "Review Tracking"), "authors.html": ("../", "Author View")}
 
     def test_write_site_layout(self):
         data = site_data()
@@ -1125,7 +1126,7 @@ class SiteTest(unittest.TestCase):
                          json.loads(json.dumps({k: v for k, v in data.items() if k not in ("authors", "backports")})))
         self.assertEqual(set(embedded["authors/index.html"]), set(data) - {"people", "poolsMissing", "backports"})
         self.assertEqual(set(embedded["index.html"]), {"repo", "generatedAt", "generatedAtIso", "stageLabels", "summary",
-                                                       "backports"})
+                                                       "authors", "backports"})
 
     def test_pages_load_shared_assets_by_relative_paths(self):
         for template, (root, label) in self.PAGES.items():
@@ -1153,34 +1154,50 @@ class SiteTest(unittest.TestCase):
                                root=root, pre=f'globalThis.location = {{protocol: "{proto}"}};\n')
                 links = re.findall(r'<a href="([^"]*)"( aria-current="page")?>([^<]*)</a>', got)
                 self.assertEqual([(h, n) for h, _, n in links],
-                                 [(root + p + idx, n) for p, n in (("", "Home"), ("reviewers/", "Reviewers"),
-                                                                   ("authors/", "Authors"), ("backports/", "Backports"))])
+                                 [(root + p + idx, n) for p, n in (("", "Home"), ("reviewers/", "Review Tracking"),
+                                                                   ("backports/", "Backport Tracking"), ("authors/", "Author View"))])
                 self.assertEqual([n for _, cur, n in links if cur], [label])
 
     @needs_node
     def test_main_page(self):
         data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
-        got = run_page("main.html", data, 'console.log(JSON.stringify({links: FAKE.els.links.innerHTML, '
-                       'cards: FAKE.els.cards.innerHTML, sub: FAKE.els.sub.innerHTML, foot: FAKE.els.foot.innerHTML}));',
+        got = run_page("main.html", data, 'console.log(JSON.stringify({primary: FAKE.els.primary.innerHTML, '
+                       'secondary: FAKE.els.secondary.innerHTML, sub: FAKE.els.sub.innerHTML, foot: FAKE.els.foot.innerHTML}));',
                        root="./")
-        links = re.findall(r'<a href="([^"]*)"><b>([^<]*)</b><span>([^<]*)</span></a>', got["links"])
-        self.assertEqual([(h, n) for h, n, _ in links], [("./reviewers/", "Reviewers"), ("./authors/", "Authors"),
-                                                         ("./backports/", "Backports")])
-        self.assertNotRegex(links[2][2], r"\d")  # no backports data in this run: no number
-        self.assertIn("not available", links[2][2])
-        # Five of the reviewers page's cards, each with the same number and words there.
+        panels = main_panels(got)
+        # One panel per dashboard in the nav's order; Author View alone in the secondary row.
+        self.assertEqual([(h, n, sec) for h, n, _, _, sec in panels], [("./reviewers/", "Review Tracking", False),
+                         ("./backports/", "Backport Tracking", False), ("./authors/", "Author View", True)])
+        self.assertIn("not available", panels[1][3])  # no backports data in this run: no number
+        self.assertEqual(panels[1][2], [])
+        # Review Tracking: four of that page's own cards, each with the same number and its counted term.
         rev = run_page("reviewers.html", site_data(), 'console.log(JSON.stringify(FAKE.els.cards.innerHTML));')
         card = re.compile(r'<div class="card" role="group" aria-label="[^"]*"><div class="v">(.*?)</div><div class="k">([^<]*)</div></div>')
-        main_cards, rev_cards = card.findall(got["cards"]), card.findall(rev)
-        self.assertEqual((len(main_cards), len(rev_cards)), (5, 11))
-        self.assertEqual(main_cards, [rev_cards[i] for i in (0, 1, 6, 8, 9)])
+        rev_cards = card.findall(rev)
+        self.assertEqual(len(rev_cards), 11)
+        self.assertEqual([(v, k) for v, k, _ in panels[0][2]], [(v, k.split(" (")[0]) for v, k in (rev_cards[i] for i in (0, 6, 7, 1))])
+        self.assertEqual(panels[0][2][1][2], rev_cards[6][1])  # the whole label is the tooltip
         s = data["summary"]
-        self.assertEqual([v for v, _ in main_cards], [str(s["open"]), "1d", str(s["noHumanReview"]), str(s["failing"]),
-                                                      str(s["conflicts"])])
-        self.assertEqual([k.split(" ")[0] for _, k in main_cards], ["open", "median", "needs", "failing", "merge"])
+        self.assertEqual([v for v, _, _ in panels[0][2]], [str(s["open"]), str(s["stages"]["first"]), str(s["stages"]["reviewer"]), "1d"])
+        # Author View: the authors it lists and the sum of its Waiting on author column.
+        self.assertEqual([(v, k) for v, k, _ in panels[2][2]],
+                         [(str(len(data["authors"])), "authors with open PRs"),
+                          (str(sum(a["waitingOnAuthor"] for a in data["authors"])), "PRs waiting on author")])
         self.assertIn("Generated 2026-12-10 00:00 UTC", got["sub"])
         self.assertIn('<a href="./data.json">data.json</a>', got["foot"])
+        # Every panel is a link that keyboard users see focused.
+        self.assertIn("a.dpanel:focus-visible", read_src("shared.css"))
 
+
+def main_panels(got):
+    """[(href, name, [(value, label, tooltip)], panel text, secondary)] of the main page's panels."""
+    out = []
+    for key, sec in (("primary", False), ("secondary", True)):
+        for h, name, body in re.findall(r'<a class="dpanel" href="([^"]*)"><span class="dname">([^<]*)</span>(.*?)</a>', got[key], re.S):
+            nums = [(v, html.unescape(k), html.unescape(t or "")) for t, v, k in
+                    re.findall(r'<div class="hn"(?: title="([^"]*)")?><b>(.*?)</b><span>([^<]*)</span></div>', body)]
+            out.append((h, name, nums, html.unescape(re.sub(r"<[^>]+>", " ", body)), sec))
+    return out
 
 def author_nodes():
     """Authors with every per-author count: alice (3 PRs), carol (2), bob, Dave and the bot valkeyrie-ops."""
@@ -1574,25 +1591,21 @@ console.log(JSON.stringify([theirReviewCell(rows[1]), theirReviewCell(rows[2]), 
 OLD_ROOT_IDS = ("ago", "cards", "count", "fChecks", "fDraft", "fStage", "foot", "idle", "idleNote", "people", "poolsNote",
                 "prs", "q", "stageNote", "stages", "stale", "sub")  # every id on the reviewers page at 158b7d0, then at /
 
-# The main page's card sentence for the authors page: exactly that page's column headings.
-AUTHORS_CARD_TERMS = ("Waiting on author", "Waiting on reviewer", "Needs first review", "Waiting on merge", "Drafts",
-                      "Failing / conflicted")
 
 
 class SiteFixesTest(unittest.TestCase):
     """The must-fix items from the reviews of c1be4a1."""
 
-    def test_main_page_card_words(self):
+    def test_main_page_panel_words(self):
         src = read_src("main.html")
         for old in ("not reviewed yet", "waiting on their review", "changes requested, approved"):
             self.assertNotIn(old, src)
-        authors = re.search(r'\["authors/", "Authors", "([^"]*)"\]', src).group(1)
+        # Author View's counted term is that page's own column heading.
         heads = re.findall(r'<button type="button">([^<]+)</button>', read_src("authors.html"))
-        for label in AUTHORS_CARD_TERMS:
-            self.assertIn(label, authors)
-            self.assertIn(label, heads)  # the authors page's own column headings
-        reviewers = re.search(r'\["reviewers/", "Reviewers", "([^"]*)"\]', src).group(1)
-        self.assertIn("every PR they are on, how many await them (not approved by them)", reviewers)
+        self.assertIn("Waiting on author", heads)
+        self.assertIn('"PRs waiting on author"', src)
+        for name, what in (("Review Tracking", "For reviewers: "), ("Backport Tracking", "For backporters: "), ("Author View", "For authors: ")):
+            self.assertRegex(src, rf'panel\("[a-z]+/", "{name}", "{what}[^"]+\."')
 
     def test_authors_legend_says_bots_are_left_out(self):
         src = read_src("authors.html")
@@ -1607,7 +1620,9 @@ class SiteFixesTest(unittest.TestCase):
         self.assertEqual(listed, sorted(set(OLD_ROOT_IDS) - main_ids, key=str.lower))
         data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
         for proto, frag, want in (("https:", "#prs", "reviewers/#prs"), ("file:", "#people", "reviewers/index.html#people"),
-                                  ("https:", "#fStage", "reviewers/#fStage"), ("https:", "#cards", None),
+                                  ("https:", "#fStage", "reviewers/#fStage"),
+                                  # Home has no headline cards any more, so #cards goes on to Review Tracking's.
+                                  ("https:", "#cards", "reviewers/#cards"),
                                   ("https:", "#ago", None), ("https:", "", None), ("https:", "#prs2", None),
                                   ("https:", "#PRS", None), ("https:", '#prs"><script>', None)):
             pre = (f'globalThis.location = {{protocol: "{proto}", hash: {json.dumps(frag)}, '

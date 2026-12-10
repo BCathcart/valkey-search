@@ -1,5 +1,6 @@
 """Tests for backports.py: sweep-body parsing, the state rules, and the page without the boards."""
 
+import html
 import json
 import os
 import re
@@ -12,12 +13,25 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import backports as bp  # noqa: E402
 import generate  # noqa: E402
-from test_generate import needs_node, read_src, run_page, site_data  # noqa: E402
+from test_generate import main_panels, needs_node, read_src, run_page, site_data  # noqa: E402
 
 
 def page_run(data, body):
     """The backports page's scripts run in node on test_generate's fake DOM; body prints JSON."""
     return run_page("backports.html", data, body)
+
+
+def summary_of(rels_html, rel):
+    """One release's summary (the counts above its table) from the page's per-release sections."""
+    return re.search(rf'<ul class="relcounts" aria-label="Release {re.escape(rel)} counts">(.*?)</ul>', rels_html, re.S).group(1)
+
+
+def bp_panel(data):
+    """The main page's Backport Tracking panel: {"nums": [(value, label, tooltip)], "text", "note"}."""
+    got = run_page("main.html", data, "console.log(JSON.stringify({primary: FAKE.els.primary.innerHTML,"
+                   " secondary: FAKE.els.secondary.innerHTML, note: FAKE.els.bpNote.textContent}));", root="./")
+    panel = [p for p in main_panels(got) if p[1] == "Backport Tracking"][0]
+    return {"nums": panel[2], "text": panel[3], "note": got["note"]}
 
 BODY = """# Backport sweep for 1.0
 
@@ -199,7 +213,7 @@ class States(unittest.TestCase):
         self.assertEqual(got[(1, "1.2")][0], "suggested")   # no card
         self.assertEqual(got[(2, "1.2")][0], "waiting")     # card marked
         self.assertEqual(got[(3, "1.2")][0], "backported")  # card Done
-        self.assertEqual(got[(4, "1.2")][0], "other-card")  # card in another status
+        self.assertEqual(got[(4, "1.2")][0], "other-status")  # on the board in another status
         self.assertEqual(got[(5, "2.0")][0], "suggested")   # no board for 2.0
         self.assertFalse(out[(5, "2.0")]["boardRead"])
         self.assertEqual(got[(6, "1.1")][0], "suggested")   # #1396: Done on one board, no card on another
@@ -404,15 +418,17 @@ class Build(unittest.TestCase):
         raw["sweeps"][0]["body"] = "## Successful\n| #1 | t | |\n"
         raw["boards"]["1.3"]["url"] = "javascript:alert(1)"
         got = page_run(bp.build(raw, NOW, fetch=fake_fetch),
-                       "console.log(JSON.stringify({cards: FAKE.els.cards.innerHTML, fmt: FAKE.els.formatNote.textContent,"
-                       " fmtHidden: FAKE.els.formatNote.hidden, nav: FAKE.els.nav.innerHTML}));")
-        self.assertIn(">waiting<", got["cards"])          # shown even at 0
+                       "console.log(JSON.stringify({cards: FAKE.els.rels.innerHTML, fmt: FAKE.els.formatNote.textContent,"
+                       " fmtHidden: FAKE.els.formatNote.hidden, nav: FAKE.els.nav.innerHTML, links: FAKE.els.boardLinks.innerHTML}));")
+        self.assertIn("<b>0</b> waiting<", got["cards"])          # shown even at 0
         self.assertIn("in an open sweep (none open)", got["cards"]) # shown even at 0
-        self.assertNotIn(">skipped<", got["cards"])       # 0: left out
+        self.assertNotIn(" skipped<", got["cards"])       # 0: left out
+        self.assertIn("<b>1</b> waiting<", summary_of(got["cards"], "1.3"))
         self.assertNotIn("javascript:", got["cards"])
+        self.assertNotIn("javascript:", got["links"])
         self.assertFalse(got["fmtHidden"])
         self.assertIn("#50", got["fmt"])
-        self.assertIn('aria-current="page">Backports</a>', got["nav"])
+        self.assertIn('aria-current="page">Backport Tracking</a>', got["nav"])
 
     def test_board_permission_degrades(self):
         def fake_request(url, token, body=None, attempts=3):
@@ -542,21 +558,20 @@ class Fixes(unittest.TestCase):
     @needs_node
     def test_a2_no_card_fact_without_the_board(self):
         d = bp.build(raw_fixture("HTTP 403 reading project 69", eligibility=EL), NOW, fetch=fake_fetch)
-        got = page_run(d, "console.log(JSON.stringify({cards: FAKE.els.cards.innerHTML}));")
-        self.assertIn(">suggested<", got["cards"])
-        self.assertIn(">sweep merged<", got["cards"])
-        self.assertNotIn("no card", got["cards"])
-        self.assertNotIn("card not Done", got["cards"])
-        self.assertNotIn("does not say Done", got["cards"])
+        got = page_run(d, "console.log(JSON.stringify({cards: FAKE.els.rels.innerHTML}));")
+        self.assertIn("</b> suggested<", got["cards"])
+        self.assertIn("</b> sweep merged<", got["cards"])
+        self.assertNotIn("not on the board", got["cards"])
+        self.assertNotIn("board status not Done", got["cards"])
+        self.assertNotIn("board status is not Done", got["cards"])
         self.assertIn("the board was not read", got["cards"])
-        # The suggested pill's tooltip states no card fact either.
+        # The suggested pill's tooltip states no board status either.
         js = ("const r = DATA.rows.find(r => r.state === 'suggested'); console.log(JSON.stringify({tip: stateTip(r),"
               " merged: stateTip(DATA.rows.find(r => r.state === 'merged'))}));")
         tips = page_run(d, js)
         for t in tips.values():
-            self.assertNotIn("has no card", t)
-            self.assertNotIn("not added a card", t)
-            self.assertNotIn("does not say Done", t)
+            self.assertNotIn("not on the board", t)
+            self.assertNotIn("is not Done", t)
             self.assertIn("board was not read", t)
 
     def test_a3a_status_options_checked_per_board(self):
@@ -659,33 +674,33 @@ class Join(unittest.TestCase):
                 json.dump(d, f)
             summary = generate.read_backports(out)
         data = {k: site_data()[k] for k in generate.SITE_PAGES[0][2] if k != "backports"} | {"backports": summary}
-        main = run_page("main.html", data, "console.log(JSON.stringify({card: FAKE.els.bpCards.innerHTML,"
-                        " note: FAKE.els.bpNote.textContent, links: FAKE.els.links.innerHTML}));", root="./")
-        page = page_run(d, "console.log(JSON.stringify({count: FAKE.els.count.textContent}));")
+        main = bp_panel(data)
+        page = page_run(d, "console.log(JSON.stringify({count: FAKE.els.count.textContent, tables: Object.keys(TABLES),"
+                           " rows: Object.fromEntries(DATA.releases.map(r => [r, Math.max(0, ((FAKE.els['relTbl-' + r]?.innerHTML || '').match(/<tr>/g) || []).length - 1)]))}));")
         return main, page, d
 
     @needs_node
     def test_c2_number_matches_with_and_without_boards(self):
         gen = r"from its data generated \d{4}-\d\d-\d\d \d\d:\d\d UTC"
         for raw, words, note in (
-                (raw_fixture(eligibility=EL), "not backported yet (card not Done)", gen + r"\.$"),
+                (raw_fixture(eligibility=EL), "not backported yet (board status not Done)", gen + r"\.$"),
                 (raw_fixture("HTTP 403", eligibility=EL), "tracked (boards not read", gen + r" \(boards not read: HTTP 403\)\.$"),
                 # Every board read, none passed the format check ("Done" renamed): no boardError, no board used.
                 (all_boards_renamed(raw_fixture(eligibility=EL)), "tracked (boards not read",
-                 gen + "; no board was used: see the note on the backports page\\.$")):
+                 gen + "; no board was used: see the note on Backport Tracking\\.$")):
             main, page, d = self.main_and_backports(raw)
-            n = re.search(r'<div class="v"><a href="\./backports/">(\d+)</a></div>', main["card"]).group(1)
-            self.assertEqual(page["count"], f"{n} of {n} rows")
-            self.assertIn(words, main["card"])
+            n = main["nums"][0][0]
+            # The per-release tables' rows added up: the main page's number.
+            self.assertEqual(sum(page["rows"].values()), int(n))
+            self.assertTrue(page["count"].startswith(f"{n} of {n} pairs, "), page["count"])
+            self.assertIn(words, main["nums"][0][2])
             self.assertRegex(main["note"], note)
+            self.assertRegex(main["note"], r"^(Not backported yet|Tracked) is the number of rows in the per-release tables of Backport Tracking added up")
             self.assertNotIn("undefined", main["note"])
-            # The link card gives the counts; what was not read is said only in the note.
-            pairs = f"{d['overview']['pairs']} (source PR, release) pairs tracked across 4 release branches, "
-            if d["overview"]["anyBoardRead"]:
-                self.assertIn(f"{pairs}{n} not backported yet (card not Done), 1 open sweep PR.", main["links"])
-            else:
-                self.assertIn(f"{pairs}1 open sweep PR.", main["links"])
-                self.assertNotIn("not read", main["links"])
+            # The panel gives the counts; what was not read is said only in the note.
+            self.assertEqual([(v, k) for v, k, _ in main["nums"][1:]], [(str(d["overview"]["suggested"]),
+                             "suggested, waiting on a maintainer" if d["overview"]["boardsRead"] else "suggested"), ("1", "open sweep PR")])
+            self.assertNotIn("not read", main["text"])
 
     def test_c2_missing_or_malformed_backports_data(self):
         with tempfile.TemporaryDirectory() as out:
@@ -704,9 +719,7 @@ class Join(unittest.TestCase):
                 f.write(obj if isinstance(obj, str) else json.dumps(obj))
             summary = generate.read_backports(out)
         data = {k: site_data()[k] for k in generate.SITE_PAGES[0][2] if k != "backports"} | {"backports": summary}
-        main = run_page("main.html", data, "console.log(JSON.stringify({card: FAKE.els.bpCards.innerHTML,"
-                        " note: FAKE.els.bpNote.textContent, links: FAKE.els.links.innerHTML}));", root="./")
-        return summary, main
+        return summary, bp_panel(data)
 
     @needs_node
     def test_partial_boards_label_states_no_card_fact_for_unread_releases(self):
@@ -718,12 +731,10 @@ class Join(unittest.TestCase):
             main, page, d = self.main_and_backports(raw)
             self.assertEqual((d["overview"]["anyBoardRead"], d["overview"]["boardsRead"], d["overview"]["unreadBoards"]),
                              (True, False, unread))
-            label = f"not backported yet (card not Done), {words}"
-            n = re.search(r'<div class="v"><a href="\./backports/">(\d+)</a></div>', main["card"]).group(1)
-            self.assertEqual(page["count"], f"{n} of {n} rows")
-            self.assertIn(f'<div class="k">{label}</div>', main["card"])
-            self.assertIn(f"{n} not known to be backported, 1 open sweep PR.", main["links"])
-            self.assertNotIn("not read", main["links"])
+            label = f"not backported yet (board status not Done), {words}"
+            n, short, tip = main["nums"][0]
+            self.assertEqual(sum(page["rows"].values()), int(n))
+            self.assertEqual((short, tip), ("not backported yet", label))
             self.assertIn("not read, so ", main["note"])
             got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent, s: FAKE.els.unfinSub.textContent}));")
             self.assertEqual(got["t"], label[0].upper() + label[1:])
@@ -731,19 +742,19 @@ class Join(unittest.TestCase):
             self.assertIn("so the page cannot say which of those are Done", got["s"])
         # Every board read, and none read: the wording of before.
         main, _, _ = self.main_and_backports(raw_fixture(eligibility=EL))
-        self.assertIn('<div class="k">not backported yet (card not Done)</div>', main["card"])
+        self.assertEqual(main["nums"][0][2], "not backported yet (board status not Done)")
         main, _, d = self.main_and_backports(raw_fixture("HTTP 403", eligibility=EL))
-        self.assertIn('<div class="k">tracked (boards not read, so Done pairs are included)</div>', main["card"])
+        self.assertEqual(main["nums"][0][1:], ("tracked backports", "tracked (boards not read, so Done pairs are included)"))
         got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent}));")
         self.assertEqual(got["t"], "Tracked backports (boards not read)")
 
     @needs_node
     def test_no_card_fact_for_rows_of_an_unread_release(self):
-        """Every board failed the check, or only 1.2 did: no legend entry or tooltip states a card fact for its rows."""
+        """Every board failed the check, or only 1.2 did: no legend entry or tooltip states a board status for its rows."""
         def raw():
             r = raw_fixture(eligibility=EL)
             sweep = r["sweeps"][0]
-            # 1.3: #7 (card Done) only in a closed sweep. 1.2: #9 (card Done) in a merged sweep that was reverted.
+            # 1.3: #7 (board status Done) only in a closed sweep. 1.2: #9 (Done) in a merged sweep that was reverted.
             r["sweeps"].append(dict(sweep, number=52, state="CLOSED", mergedAt=None, closedAt="2026-12-06T00:00:00Z",
                                     body="## Applied\n| #7 | seven | |\n"))
             r["sweeps"].append(dict(sweep, number=53, baseRefName="1.2", headRefName="agent/backport/sweep/1.2",
@@ -761,28 +772,27 @@ class Join(unittest.TestCase):
         partial["boards"]["1.2"]["statusOptions"] = ["Todo", "Complete"]
         legend = re.search(r'<details class="legend">(.*?)</details>', read_src("backports.html"), re.S).group(1)
         entries = dict(re.findall(r"<dt>(.*?)</dt><dd>(.*?)</dd>", legend))
-        # A card fact the page states; "cannot say what its card says" is the statement that it cannot.
-        fact = re.compile(r"card[: ]|card does not say|Card says|Card status|says Done|no card on", re.I)
+        # A board status the page states; "cannot say what its board status is" is the statement that it cannot.
+        fact = re.compile(r"board status|not on the board|is on the board|on the board with|\bcard\b", re.I)
         for r, unread in ((all_boards_renamed(raw()), ["1.0", "1.1", "1.2", "1.3"]), (partial, ["1.2"])):
             d = bp.build(r, NOW, fetch=fake_fetch)
             self.assertEqual(d["overview"]["unreadBoards"], unread)
             got = page_run(d, "console.log(JSON.stringify({tips: DATA.rows.filter(r => r.state !== 'backported')"
-                              ".map(r => [r.release, r.state, stateTip(r)]), cards: FAKE.els.cards.innerHTML}));")
+                              ".map(r => [r.release, r.state, stateTip(r)]), cards: FAKE.els.rels.innerHTML}));")
             states = {s for rel, s, _ in got["tips"] if rel in unread}
             self.assertTrue(({"merged", "closed", "reverted"} if len(unread) > 1 else {"reverted"}) <= states, states)
             for rel, state, tip in got["tips"]:
                 if rel in unread:
-                    self.assertIsNone(fact.search(tip.replace("cannot say what its card says", "")), tip)
+                    self.assertIsNone(fact.search(tip.replace("cannot say what its board status is", "")), tip)
                     self.assertIn("the board was not read", tip)
             for rel in unread:
-                card = re.search(rf'aria-label="Release {re.escape(rel)}">(.*?)</div>', got["cards"], re.S).group(1)
-                for tip in re.findall(r'title="([^"]*)"', card):
-                    self.assertIsNone(fact.search(tip.replace("cannot say what the card says", "")), tip)
+                for tip in re.findall(r'title="([^"]*)"', summary_of(got["cards"], rel)):
+                    self.assertIsNone(fact.search(tip.replace("cannot say what its board status is", "")), tip)
             # The legend entry of every state an unread release's rows can have covers the board not being read.
             for state in states:
                 dd = entries[{"merged": "sweep merged", "closed": "sweep closed", "open-sweep": "in open sweep #N",
                               "attention": "needs attention"}.get(state, state)]
-                if re.search(r"card does not say Done|says Done", dd):
+                if re.search(r"board status is not Done|is Done", dd):
                     self.assertIn("the board was not read", dd, state)
             self.assertIn("whose board was not read is never called backported", entries["backported"])
 
@@ -799,7 +809,7 @@ class Join(unittest.TestCase):
                                                  "boardsRead": False, "unreadBoards": ["1.3"], "releases": 4, "openSweeps": 1}}
         summary, main = self.main_with(good)
         self.assertEqual(summary["overview"], good["overview"])
-        self.assertIn("plus every tracked pair of 1.3", main["card"])
+        self.assertIn("plus every tracked pair of 1.3", main["nums"][0][2])
         # The reviewer's two objects: refused, and the main page says the numbers were not available.
         first = {"generatedAt": "x", "overview": {"pairs": 1, "unfinished": 1, "releases": 1}}
         second = dict(first, overview=dict(first["overview"], anyBoardRead=True, boardsRead=False, openSweeps=0))
@@ -808,7 +818,7 @@ class Join(unittest.TestCase):
                  "windowDays": ["120", -1, True, None], "boardError": [5, ["x"]], "overview": [None, [], "x"]}
         bad += [dict(good, **{k: v}) for k, vs in wrong.items() for v in vs]
         bad += [{k: v for k, v in good.items() if k != key} for key in ("generatedAt", "generatedAtIso", "windowDays", "overview")]
-        owrong = {"pairs": ["3", None, -1, True, 1.5], "unfinished": ["2", None, 4], "releases": ["4", None, False],
+        owrong = {"pairs": ["3", None, -1, True, 1.5], "unfinished": ["2", None, 4], "suggested": ["1", None, -1, False], "releases": ["4", None, False],
                   "openSweeps": ["1", None, -2], "anyBoardRead": [1, "true", None], "boardsRead": [0, "false", None],
                   "unreadBoards": [None, "1.3", [3], {"1.3": 1}, []]}
         bad += [dict(good, overview=dict(good["overview"], **{k: v})) for k, vs in owrong.items() for v in vs]
@@ -817,9 +827,9 @@ class Join(unittest.TestCase):
         for obj in bad:
             summary, main = self.main_with(obj)
             self.assertIsNone(summary, obj)
-            self.assertEqual(main["card"], "", obj)
+            self.assertEqual(main["nums"], [], obj)
             self.assertEqual(main["note"], "The backports data of this run could not be read, so no backports number is shown.")
-            self.assertIn("Its numbers were not available when this page was built.", main["links"])
+            self.assertIn("Its numbers were not available when this page was built.", main["text"])
 
     def test_c3_backports_page_loads_the_versioned_site_assets(self):
         with tempfile.TemporaryDirectory() as out:
@@ -829,6 +839,130 @@ class Join(unittest.TestCase):
             for name, v in generate.asset_versions().items():
                 self.assertIn(f'"../assets/{name}?v={v}"', page)
                 self.assertTrue(os.path.exists(os.path.join(out, "assets", name)))
+
+
+def polish_data(boards=True):
+    """1.3: #1 backported, #2, #3, #5, #8 not yet. 1.2: #8 suggested. 1.1: #1 suggested (backported on 1.3).
+    1.0: #9 only, board status Done (nothing outstanding); without the boards #9 is a suggested row like the rest."""
+    el = EL + [{"number": 1, "url": "https://x/1", "comments": {"totalCount": 1, "nodes": [{"author": BOT, "body": ELIG.format("`1.1`")}]}},
+               {"number": 9, "url": "https://x/9", "comments": {"totalCount": 1, "nodes": [{"author": BOT, "body": ELIG.format("`1.0`")}]}}]
+    raw = raw_fixture(None if boards else "HTTP 403", eligibility=el)
+    if boards:
+        raw["boards"]["1.0"]["items"] = [{"number": 9, "status": "Done", "statusAt": "2026-12-09T00:00:00Z", "pr": {
+            "number": 9, "title": "t9 " + "very long title " * 30, "url": "https://x/9", "state": "MERGED",
+            "mergedAt": "2026-12-01T00:00:00Z", "baseRefName": "main", "author": None}}]
+    return bp.build(raw, NOW, fetch=fake_fetch)
+
+
+TABLES_JS = """
+const tr = id => ((FAKE.els[id]?.innerHTML || "").split("<tbody>")[1] || "").split("</tbody>")[0];
+const nums = id => [...tr(id).matchAll(/<tr><td class="num"><a href="[^"]*">#(\\d+)<\\/a>/g)].map(m => +m[1]);
+const snap = () => ({all: nums("allTbl"), rel: Object.fromEntries(RELS.map(r => [r, FAKE.els["relTbl-" + r] ? nums("relTbl-" + r) : null])),
+  allHtml: FAKE.els.allTbl.innerHTML, allCount: FAKE.els.allCount.textContent, count: FAKE.els.count.textContent});
+const out = {rels: RELS, sections: FAKE.els.rels.innerHTML, totals: FAKE.els.totals.textContent, start: snap()};
+FAKE.els.q.value = "zzz-nothing"; render(); out.none = snap();
+FAKE.els.q.value = ""; FAKE.els.fState.value = "suggested"; render(); out.sugg = snap();
+FAKE.els.fState.value = ""; sortBy("1.3", "number"); out.byNumber = snap(); sortBy("1.3", "number"); out.byNumberDown = snap();
+sortBy("all", "s1.1"); out.by11 = snap();
+console.log(JSON.stringify(out));
+"""
+
+
+class Polish(unittest.TestCase):
+    """The page after the first live look: per-release and across-releases tables, the four steps, no "card"."""
+
+    @needs_node
+    def test_per_release_and_across_tables_add_up(self):
+        d = polish_data()
+        got = page_run(d, TABLES_JS)
+        self.assertEqual(got["rels"], ["1.3", "1.2", "1.1", "1.0"])  # newest first
+        st = got["start"]
+        unfinished = [(r["number"], r["release"]) for r in d["rows"] if r["state"] != "backported"]
+        # The per-release tables hold exactly the pairs not backported yet; All releases every PR among them.
+        self.assertEqual(sorted((n, rel) for rel, ns in st["rel"].items() for n in ns or []), sorted(unfinished))
+        self.assertEqual(sorted(st["all"]), sorted({n for n, _ in unfinished}))
+        self.assertEqual(st["rel"]["1.0"], None)  # nothing outstanding: no table
+        self.assertIn("Nothing outstanding: every tracked pair of 1.0 has board status Done.", got["sections"])
+        self.assertEqual(len(unfinished), d["overview"]["unfinished"])
+        self.assertIn(f"{len(unfinished)} (source PR, release) pairs: 4 in 1.3, 1 in 1.2, 1 in 1.1 and 0 in 1.0", got["totals"])
+        self.assertIn(f"one row for each of the {len(set(st['all']))} source PRs", got["totals"])
+        self.assertEqual(st["count"], f"{len(unfinished)} of {len(unfinished)} pairs, {len(st['all'])} of {len(st['all'])} source PRs")
+        # Release columns newest first, no Target release column; #1: backported on 1.3 (grey), suggested on 1.1;
+        # #2 is tracked for 1.3 only, so its other cells are empty.
+        heads = re.findall(r'<button type="button">([^<]*)</button>', st["allHtml"])
+        self.assertEqual(heads, ["PR", "Title", "Author", "Merged", "1.3", "1.2", "1.1", "1.0"])
+        self.assertNotIn("Target release", got["sections"] + st["allHtml"])
+        row = lambda n: re.search(rf'>#{n}</a></td>(.*?)</tr>', st["allHtml"], re.S).group(1)
+        cells = lambda n: re.findall(r"<td[^>]*>(.*?)</td>", row(n))[3:]
+        c1 = cells(1)
+        self.assertIn('class="mute"', c1[0]); self.assertIn(">backported<", c1[0])
+        self.assertEqual((c1[1], c1[3]), ("", ""))
+        self.assertIn(">suggested<", c1[2])
+        self.assertIn("in open sweep #51", cells(2)[0])
+        self.assertEqual(cells(2)[1:], ["", "", ""])
+        # Filter: nothing matches in any table; a state filter keeps only PRs with a pair in that state.
+        self.assertEqual((got["none"]["all"], [v for v in got["none"]["rel"].values() if v]), ([], []))
+        self.assertIn("No source PRs match these filters.", got["none"]["allHtml"])
+        self.assertTrue(got["none"]["allCount"].startswith("0 of "))
+        self.assertEqual(sorted(got["sugg"]["all"]), [1, 8])
+        self.assertEqual(got["sugg"]["rel"]["1.3"], [8])
+        # Sorting, per table: first click on PR sorts largest first, the next flips it; a release column by state.
+        self.assertEqual(got["byNumber"]["rel"]["1.3"], [8, 5, 3, 2])
+        self.assertEqual(got["byNumberDown"]["rel"]["1.3"], [2, 3, 5, 8])
+        self.assertEqual(got["by11"]["all"][0], 1)  # the only PR tracked for 1.1
+
+    @needs_node
+    def test_tables_without_the_boards(self):
+        d = polish_data(boards=False)
+        got = page_run(d, TABLES_JS)
+        st = got["start"]
+        self.assertEqual(sum(len(v or []) for v in st["rel"].values()), d["overview"]["unfinished"])
+        self.assertEqual(st["rel"]["1.0"], [9])
+        self.assertNotIn("Nothing outstanding", got["sections"])
+        self.assertIn("board not read", got["sections"])
+        self.assertNotIn(">backported<", st["allHtml"])  # without the boards nothing is backported
+
+    def test_four_steps_at_the_top(self):
+        src = read_src("backports.html")
+        how = re.search(r'<section id="how"[^>]*>(.*?)</section>', src, re.S).group(1)
+        self.assertLess(src.index('<section id="how"'), src.index('id="unfinTitle"'))  # before any table
+        self.assertEqual(src.count('id="how"'), 1)
+        self.assertEqual(src.count(">How backporting works<"), 1)  # the old section further down is gone
+        strip = how.split('<details')[0]
+        steps = re.findall(r'<li class="step"><span class="actor">([^<]*)</span><b>([^<]*)</b>\s*<p>(.*?)</p>\s*<div class="spills">(.*?)</div></li>', strip, re.S)
+        self.assertEqual([(a, b) for a, b, _, _ in steps], [("Bot", "Bot suggests"), ("Maintainer", "Maintainer marks it"),
+                         ("Bot, then a maintainer", "Bot opens a sweep PR"), ("Bot", "Board status turns Done")])
+        self.assertEqual([re.findall(r">([^<]+)</span>", p) for _, _, _, p in steps],
+                         [["suggested"], ["waiting"], ["in open sweep", "needs attention", "skipped", "sweep merged"], ["backported"]])
+        # Each step's sentence states what the README says of that step.
+        readme = read_src("README-backports.md")
+        for (_, _, text, _), facts in zip(steps, (("valkeyrie-ops", "release branches it thinks the fix applies to"),
+                                                  ("project board", '"To be backported"', "the only"),
+                                                  ('"[backport] Backport sweep for &lt;release&gt;"', "reviews and merges"),
+                                                  ("on the release branch", "Done", "usually within the hour"))):
+            for f in facts:
+                self.assertIn(f, text)
+                self.assertIn(html.unescape(f), readme)
+        # The details stay, collapsed, right under the strip.
+        details = re.search(r'<details class="legend" id="howDetails"><summary>Details and exceptions</summary>(.*?)</details>', how, re.S).group(1)
+        for f in ("once a day", "last seven days", "highly confident", "manual-backport.yml", "write access to valkey-ci-agent",
+                  "poller", "Applied, Skipped or Needs attention", "cherry-picked by hand", 'id="howNote"'):
+            self.assertIn(f, details)
+        self.assertIn("The page shows these four steps at the top", readme)
+
+    @needs_node
+    def test_no_card_on_the_page(self):
+        for d in (polish_data(), polish_data(boards=False)):
+            got = page_run(d, "console.log(JSON.stringify(Object.values(FAKE.els).map(e => e.innerHTML + ' ' + e.textContent)"
+                              ".concat(DATA.rows.map(stateTip))));")
+            static = re.sub(r"<script>.*?</script>", "", read_src("backports.html"), flags=re.S)
+            # The README names the renamed data fields once, in quotes; that is the only "card" left there.
+            readme = re.sub(r'"card"|`card`|`cardAt`|`other-card`', "", read_src("README-backports.md"))
+            for text in got + [static, readme]:
+                self.assertIsNone(re.search(r"\bcards?\b", text, re.I), re.search(r".{60}\bcards?\b.{60}", text, re.I | re.S))
+        self.assertNotIn('"card"', json.dumps(polish_data()["rows"]))
+        self.assertIn("boardStatus", polish_data()["rows"][0])
+        self.assertIn("other-status", bp.STATES)
 
 
 if __name__ == "__main__":

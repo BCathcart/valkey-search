@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLACEHOLDER = "/*__DATA__*/null"
 # Pages of the site: (template, output path under <out>, the data.json keys the page embeds).
 SITE_PAGES = (
-    ("main.html", "index.html", ("repo", "generatedAt", "generatedAtIso", "stageLabels", "summary", "backports")),
+    ("main.html", "index.html", ("repo", "generatedAt", "generatedAtIso", "stageLabels", "summary", "authors", "backports")),
     ("reviewers.html", "reviewers/index.html",
      ("repo", "poolsMissing", "generatedAt", "generatedAtIso", "stageLabels", "summary", "people", "prs")),
     ("authors.html", "authors/index.html",
@@ -755,7 +755,7 @@ def backports_problem(d):
     s = d.get("overview")
     if not isinstance(s, dict):
         return "overview is not an object"
-    bad = [k for k in ("pairs", "unfinished", "releases", "openSweeps") if not count(s.get(k))]
+    bad = [k for k in ("pairs", "unfinished", "suggested", "releases", "openSweeps") if not count(s.get(k))]
     bad += [k for k in ("anyBoardRead", "boardsRead") if not isinstance(s.get(k), bool)]
     unread = s.get("unreadBoards")
     if not isinstance(unread, list) or not all(isinstance(r, str) for r in unread):

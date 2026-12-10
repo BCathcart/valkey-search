@@ -31,6 +31,26 @@ nav.site a[aria-current=page] { color: var(--fg); font-weight: 600; }
 .links a:focus-visible { outline: 2px solid var(--link); }
 .links b { display: block; font-size: 16px; color: var(--link); margin-bottom: 4px; }
 .links span { color: var(--muted); }
+/* Home: one panel per dashboard, the whole panel a link; Author View (.secondary) smaller, below the other two. */
+.dash { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; margin: 20px 0 0; }
+.dpanel { display: flex; flex-direction: column; gap: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 20px 22px; color: var(--fg); text-decoration: none; min-width: 0; }
+a.dpanel:hover { border-color: var(--link); text-decoration: none; }
+a.dpanel:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.dname { font-size: 20px; font-weight: 600; color: var(--link); }
+.dwhat { color: var(--muted); }
+.nums { display: flex; flex-wrap: wrap; gap: 14px 28px; margin-top: 12px; }
+.hn { display: flex; flex-direction: column; min-width: 0; }
+.hn b { font-size: 30px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.hn span { color: var(--muted); font-size: 12px; max-width: 150px; }
+.dmissing { color: var(--muted); margin-top: 12px; }
+.dash.secondary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 520px)); margin-top: 14px; }
+.secondary .dpanel { padding: 12px 16px; gap: 3px; background: transparent; }
+.secondary .dname { font-size: 15px; }
+.secondary .dwhat { font-size: 13px; }
+.secondary .nums { margin-top: 6px; gap: 8px 22px; }
+.secondary .hn b { font-size: 18px; }
+#bpNote { margin-top: 14px; }
 .row { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
 .panel { flex: 1 1 280px; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 .panel h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
@@ -87,12 +107,23 @@ input[type=search] { width: 280px; }
 .legend dt { font-weight: 600; }
 .legend dd { margin: 0; color: var(--muted); }
 .poolhdr { margin: 14px 0 4px; font-weight: 600; color: var(--muted); }
-/* Backports page: one card per release, notes, "How backporting works", the fold under Recently backported. */
-.relcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
-.rel h3 { margin: 0 0 6px; font-size: 15px; }
-.rel dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; }
-.rel dt { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
-.rel dd { margin: 0; color: var(--muted); font-size: 12px; line-height: 20px; }
+/* Backport Tracking: the four steps of "How backporting works", the release summaries, the tables' headings,
+   notes, the details under the steps, the fold under Recently backported. */
+.steps { list-style: none; counter-reset: step; margin: 0 0 8px; padding: 0; display: grid; gap: 10px;
+         grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.step { counter-increment: step; position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+        padding: 12px 12px 10px 46px; display: flex; flex-direction: column; }
+.step::before { content: counter(step); position: absolute; left: 12px; top: 12px; width: 24px; height: 24px; border-radius: 50%;
+                border: 1px solid var(--link); color: var(--link); font-weight: 600; font-size: 13px; line-height: 22px; text-align: center; }
+.step b { font-size: 15px; }
+.step .actor { order: -1; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.step p { margin: 4px 0 8px; color: var(--muted); font-size: 13px; flex: 1; }
+.tblhead { font-size: 15px; margin: 22px 0 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.tblhead .count { font-size: 12px; font-weight: 400; margin-left: 0; }
+.small { font-size: 12px; font-weight: 400; }
+.relsec { margin-top: 8px; }
+.relcounts { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 16px; color: var(--muted); font-size: 12px; }
+.relcounts b { color: var(--fg); font-variant-numeric: tabular-nums; }
 .note { margin: 0 0 12px; }
 .how { margin: 0 0 8px; padding-left: 22px; max-width: 900px; }
 .how li { margin: 0 0 4px; }
@@ -111,5 +142,7 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
   .legend dl { grid-template-columns: 1fr; }
   .legend dd { margin-bottom: 4px; }
   .pr-title { min-width: 0; }
+  /* Backport Tracking's tables have up to four release columns: keep titles readable, the table scrolls in its box. */
+  #allTbl .pr-title, .relsec .pr-title { min-width: 140px; }
   .count { margin-left: 0; }
 }
