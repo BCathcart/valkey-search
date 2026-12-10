@@ -27,9 +27,9 @@
   .sub { color: var(--muted); margin: 0 0 16px; }
   .stale { color: var(--bad); font-weight: 600; margin: 0 0 12px; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 10px; }
   .card .v { font-size: 24px; font-weight: 600; }
-  .card .k { color: var(--muted); font-size: 12px; }
+  .card .k { color: var(--muted); font-size: 11px; }
   .row { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
   .panel { flex: 1 1 280px; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
   .panel h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
@@ -73,15 +73,6 @@
   input, select { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; max-width: 100%; }
   input[type=search] { width: 280px; }
   .count { color: var(--muted); margin-left: auto; }
-  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
-  .meta .pill { font-size: 11px; line-height: 16px; }
-  table.ptable td { border-bottom: 1px solid var(--line); }
-  table.ptable tr.awaiting td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
-  table.ptable tr.done td { color: var(--muted); }
-  table.ptable tr.done td:first-child { box-shadow: inset 3px 0 0 var(--line); }
-  .st { font-weight: 600; }
-  .why { color: var(--muted); font-size: 12px; }
   .legend { margin: 4px 0 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
   .legend summary { cursor: pointer; font-weight: 600; }
   .legend summary:focus-visible { outline: 2px solid var(--link); }
@@ -100,14 +91,6 @@
     input[type=search] { width: 100%; }
     .legend dl { grid-template-columns: 1fr; }
     .legend dd { margin-bottom: 4px; }
-    table.ptable thead { display: none; }
-    table.ptable, table.ptable tbody, table.ptable tr, table.ptable td { display: block; width: 100%; }
-    table.ptable tr { border-bottom: 1px solid var(--line); padding: 6px 0 6px 8px; }
-    table.ptable tr.awaiting { box-shadow: inset 3px 0 0 var(--warn); }
-    table.ptable tr.done { box-shadow: inset 3px 0 0 var(--line); }
-    table.ptable td, table.ptable tr.awaiting td:first-child, table.ptable tr.done td:first-child { border: 0; padding: 2px 4px; box-shadow: none; }
-    table.ptable td.num { text-align: left; font-weight: 600; }
-    table.ptable td[data-l]::before { content: attr(data-l) ": "; color: var(--muted); font-size: 11px; }
     .pr-title { min-width: 0; }
     .count { margin-left: 0; }
   }
@@ -126,19 +109,19 @@
 </div>
 
 <h2>Reviewer queues</h2>
-<p class="sub">One row per human reviewer (AI reviewers are excluded). Expand a person to see each of their PRs: their review, whose move it is, and what is happening on the PR.</p>
+<p class="sub">One row per human reviewer (AI reviewers are excluded). Expand a person to see their PRs in the same columns as All open PRs, plus their own review, how long they have waited and the other reviewers.</p>
 <p class="sub warn" id="poolsNote" hidden>The reviewer pools file (<code>.github/reviewer-pools.json</code>) could not be read, so everyone is listed under "Not in a pool".</p>
 <details class="legend"><summary>What do these columns mean?</summary><dl>
-  <dt>Awaiting</dt><dd>PRs on this person's queue that they have not approved. An approver who is re-requested shows Next move Reviewer but is not counted as awaiting.</dd>
+  <dt>Awaiting</dt><dd>PRs on this person's queue that they have not approved. An approver who is re-requested is not counted as awaiting; their "&lt;login&gt;'s review" pill reads "approved, re-requested".</dd>
   <dt>Requested now</dt><dd>Awaiting PRs where GitHub lists them as a requested reviewer right now.</dd>
-  <dt>Oldest / median wait</dt><dd>Days since their latest review request (or, when no request event was read, their auto-assign comment), over awaiting, requested-now PRs that are not drafts.</dd>
+  <dt>Oldest / median wait</dt><dd>Days since their latest review request, or their auto-assign comment when no request event was read, over awaiting, requested-now, non-draft PRs with a known date.</dd>
   <dt>Auto / manual</dt><dd>Auto: named by the reviewer auto-assign comment. Manual: requested or reviewing some other way.</dd>
   <dt>Failing / conflicted</dt><dd>Awaiting PRs whose CI is failing or that have a merge conflict.</dd>
-  <dt>Pull request</dt><dd>Expanded rows: title, author, age in days, stage, CI and merge state.</dd>
-  <dt>Their review</dt><dd>This person's standing review and when (Not reviewed yet, Commented, Changes requested, Approved, Review dismissed), when they were requested ("re-requested" only when the request is later than their latest review), and auto-assigned or assigned manually. A yellow bar marks rows that are awaiting this person, and an approver who was re-requested; grey rows are approved and, as far as the data shows, not re-requested after that.</dd>
-  <dt>Next move</dt><dd>Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request. Author: draft, or changes requested and nobody else active since. Unclear: the data cannot say (for example they commented and were not re-requested, or they commented while GitHub still lists them as requested, or others added only merge commits since (last 10 commits read), or the author answered and then this reviewer was active again). No action: they approved and, as far as the data shows, were not re-requested after that.</dd>
-  <dt>On the PR</dt><dd>The other reviewers and their review, and the latest human activity: who (the author, a login, or "this reviewer"), what (opened, commit, merge commit, comment, review) and how long ago. For a commit the time is its commit date, not when it was pushed.</dd>
-  <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved (a maintainer approved).</dd>
+  <dt>Expanded rows</dt><dd>The same columns as All open PRs (PR, Title, Author, Age, Idle, Checks, Stage), plus &lt;login&gt;'s review (named after the reviewer, for example "Aksha1812's review"), Waiting (d) and Other reviewers.</dd>
+  <dt>&lt;login&gt;'s review</dt><dd>The column named after the reviewer. One pill for this person's standing review: not reviewed, commented, changes requested, approved or dismissed, with ", re-requested" added when GitHub lists them as requested now and that request (or their auto-assign comment, when no request event was read) is later than their latest review. Hover it for the time of that review (for a dismissed review, when it was submitted), when they were requested, and whether they were auto-assigned or assigned manually.</dd>
+  <dt>Waiting (d)</dt><dd>For PRs where GitHub lists them as requested now: days since their latest review request, or their auto-assign comment when no request event was read; "?" when no date was read. "&ndash;" when they are not requested now.</dd>
+  <dt>Other reviewers</dt><dd>Every other reviewer on the PR, shown as in the Reviewers column of All open PRs; "none" when there is no other.</dd>
+  <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved by maintainer (a maintainer-pool reviewer's standing review is an approval and no pool reviewer requested changes).</dd>
   <dt>CI pills</dt><dd>CI passing, CI failing, CI running, no CI: GitHub's check rollup for the head commit. CI failing (N): N unsuccessful checks (failed, timed out, cancelled, startup failure or action required, plus failed or errored status contexts). CI needs action (N): every unsuccessful check is waiting for someone to act (for example DCO); still counted as failing CI in the cards and filters.</dd>
   <dt>Merge pills</dt><dd>merge conflict: GitHub says the PR conflicts with its base. merge check pending: GitHub has not finished computing that yet.</dd>
 </dl></details>
@@ -204,10 +187,17 @@ function checksCell(p) {
 const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(L[p.stage])}</span>`;
 // Another reviewer's status, short; "re-requested" when GitHub asked them again after their latest review.
 const revLabel = r => (r.dismissed ? "dismissed" : STATUS[r.status][1]) + (r.reRequested ? ", re-requested" : "");
-function reviewerCell(p) {
-  if (!p.reviewers.length) return `<span class="mute">none</span>`;
-  return p.reviewers.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${revLabel(r)}</span>`).join("");
+function reviewerCell(p, skip) {
+  const rs = p.reviewers.filter(r => r.login !== skip);
+  if (!rs.length) return `<span class="mute">none</span>`;
+  return rs.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${revLabel(r)}</span>`).join("");
 }
+// Cells shared by the All open PRs table and every per-reviewer table, so the two cannot drift.
+const prCells = p => ({
+  pr: `<td class="num">${prLink(p)}</td>`, title: `<td class="pr-title">${esc(p.title)}${truncCell(p)}</td>`,
+  author: `<td>${person(p.author, p.authorKind)}</td>`, age: `<td class="num">${d1(p.ageDays)}</td>`,
+  idle: `<td class="num">${d1(p.idleDays)}</td>`, checks: `<td>${checksCell(p)}</td>`, stage: `<td>${stageCell(p)}</td>`,
+});
 const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Only part of this PR's ${esc(p.truncated.join(", "))} was read">partial data</span>` : "";
 
 // Header, freshness and top-level stats.
@@ -234,7 +224,7 @@ const cards = [
   [S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
   [S.drafts, "drafts"],
   [S.stages.maintainer, "ready for maintainer"],
-  [S.stages.approved, "approved"],
+  [S.stages.approved, "approved by maintainer"],
   [dd(S.medianIdleHuman), "median idle (human)"],
 ];
 $("cards").innerHTML = cards.map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
@@ -277,33 +267,25 @@ function requestText(r) {
     if (r.reRequested) return `re-requested${ago(r.waitDays)}`;
     return `requested${ago(r.waitDays)}` + (r.lastReviewDays != null ? ", not after their latest review" : "");
   }
-  return r.reviewed ? "" : "not re-requested";
+  return r.reviewed ? "" : "no later request listed";
 }
-const MOVE = {reviewer: ["warn", "Reviewer"], author: ["info", "Author"], unclear: ["mute", "Unclear"], done: ["ok", "No action"]};
-const KIND = {opened: w => `opened by ${w}`, commit: w => `commit by ${w}`, merge: w => `merge commit by ${w}`, comment: w => `comment by ${w}`, review: w => `review by ${w}`};
-function lastActivity(p, login) {
-  const lh = p.lastHuman;
-  const who = lh.isAuthor ? "author" : esc(lh.login) + (lh.login === login ? " (this reviewer)" : "");
-  return `${KIND[lh.kind](who)}${ago(p.idleDays)}`;
+// Their review: one pill (revLabel) in the Reviewers-column style; the detail is its tooltip.
+function theirReviewCell(r) {
+  const tip = [reviewStatus(r)[1], requestText(r), r.via === "auto" ? "auto-assigned" : "assigned manually"].filter(Boolean).join(" \u00b7 ");
+  return `<td><span class="pill ${STATUS[r.status][0]}" title="${esc(tip)}">${revLabel(r)}</span></td>`;
 }
-function othersText(p, login) {
-  const os = p.reviewers.filter(o => o.login !== login);
-  if (!os.length) return "no other reviewers";
-  return "others: " + os.map(o => `${esc(o.login)} <span class="${STATUS[o.status][0]}">${revLabel(o)}</span>`).join(", ");
+function waitingCell(r) {
+  if (!r.requestedNow) return `<td class="num"><span class="mute">\u2013</span></td>`;
+  if (r.waitDays == null) return `<td class="num"><span class="mute" title="requested, date unknown">?</span></td>`;
+  return `<td class="num">${d1(r.waitDays)}</td>`;
 }
+// Per-reviewer header: the review column is named after the reviewer ("<login>'s review").
+const personHead = login => ["PR", "Title", "Author", "Age (d)", "Idle (d)", `${esc(login)}'s review`, "Waiting (d)", "Other reviewers", "Checks", "Stage"];
+const NUM_HEAD = new Set(["PR", "Age (d)", "Idle (d)", "Waiting (d)"]);
 function personHtml(u) {
   const rows = u.prs.map(r => {
-    const p = prByNum[r.number];
-    const [scls, stxt] = reviewStatus(r);
-    const req = requestText(r);
-    const [mcls, mtxt] = MOVE[r.move];
-    return `<tr class="${r.move === "done" ? "done" : "awaiting"}"><td class="num">${prLink(p)}</td>
-      <td class="pr-title">${esc(p.title)}${p.draft ? ' <span class="pill mute">draft</span>' : ""}${truncCell(p)}
-        <div class="meta">by ${person(p.author, p.authorKind)} &middot; ${d1(p.ageDays)}d old &middot; ${stageCell(p)} ${checksCell(p)}</div></td>
-      <td data-l="Their review"><span class="sr">${r.move === "done" ? "Approved, no action." : r.reviewed ? "Approved, then re-requested." : "Awaiting."} </span><span class="st ${scls}">${stxt}</span>
-        <div class="why">${[req, r.via === "auto" ? "auto-assigned" : "assigned manually"].filter(Boolean).join(" &middot; ")}</div></td>
-      <td data-l="Next move"><span class="pill ${mcls}">${mtxt}</span><div class="why">${esc(r.moveWhy)}</div></td>
-      <td data-l="On the PR"><div class="why">${othersText(p, u.login)}</div><div class="why">last: ${lastActivity(p, u.login)}</div></td></tr>`;
+    const p = prByNum[r.number], c = prCells(p);
+    return `<tr>${c.pr}${c.title}${c.author}${c.age}${c.idle}${theirReviewCell(r)}${waitingCell(r)}<td>${reviewerCell(p, u.login)}</td>${c.checks}${c.stage}</tr>`;
   }).join("");
   const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span class="lbl">${label}</span></div>`;
   const waitNote = u.unknownWait ? ` (${u.unknownWait} with no request date)` : "";
@@ -318,8 +300,7 @@ function personHtml(u) {
     </summary><div class="inner">
       <p><a href="https://github.com/${esc(DATA.repo)}/pulls?q=${encodeURIComponent("is:open is:pr review-requested:" + u.login)}">Open ${esc(u.login)}'s review requests on GitHub</a>
         (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${u.total} PRs on their queue</p>
-      <div class="wrap"><table class="ptable" aria-label="${esc(u.login)}'s PRs"><thead><tr><th class="num">PR</th><th>Pull request</th>
-        <th>Their review</th><th>Next move</th><th>On the PR</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="wrap"><table class="ptable" aria-label="${esc(u.login)}'s PRs"><thead><tr>${personHead(u.login).map(h => `<th${NUM_HEAD.has(h) ? ' class="num"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
     </div></details>`;
 }
 const POOL_TITLE = {"first-pass": "First-pass pool", maintainer: "Maintainer pool", other: "Not in a pool"};
@@ -353,10 +334,8 @@ function render() {
     const x = a[sortKey], y = b[sortKey];
     return (typeof x === "string" ? x.localeCompare(y, undefined, {sensitivity: "base"}) : x - y) * sortDir || a.number - b.number;
   });
-  document.querySelector("#prs tbody").innerHTML = rows.length ? rows.map(p => `<tr>
-    <td class="num">${prLink(p)}</td><td class="pr-title">${esc(p.title)}${truncCell(p)}</td><td>${person(p.author, p.authorKind)}</td>
-    <td class="num">${d1(p.ageDays)}</td><td class="num">${d1(p.idleDays)}</td><td>${reviewerCell(p)}</td>
-    <td>${checksCell(p)}</td><td>${stageCell(p)}</td></tr>`).join("")
+  document.querySelector("#prs tbody").innerHTML = rows.length ? rows.map(p => { const c = prCells(p);
+    return `<tr>${c.pr}${c.title}${c.author}${c.age}${c.idle}<td>${reviewerCell(p)}</td>${c.checks}${c.stage}</tr>`; }).join("")
     : `<tr><td colspan="8" class="mute">No PRs match these filters.</td></tr>`;
   $("count").textContent = `${rows.length} of ${DATA.prs.length} PRs`;
   for (const th of heads) {

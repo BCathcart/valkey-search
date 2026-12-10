@@ -72,7 +72,7 @@ STAGES = {
     "review": "Ready to review",
     "changes": "Changes requested",
     "maintainer": "Ready for maintainer",
-    "approved": "Approved",
+    "approved": "Approved by maintainer",
 }
 IDLE_BUCKETS = (7, 14, 30)
 # Check-run and status-context states counted as "failed" in the failing-check

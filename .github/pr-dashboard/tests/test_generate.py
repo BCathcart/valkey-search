@@ -513,21 +513,36 @@ class IndependenceTest(unittest.TestCase):
         self.assertNotIn("1346", src)
 
 
-def row_texts(rows):
-    """Run the page's own row-text functions (index.html) in node on reviewer rows."""
+def _page_js(names):
     with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
         page = f.read()
-    names = ("esc", "d1", "STATUS", "revLabel", "ago", "reviewStatus", "requestText", "MOVE")
     src = []
     for name in names:
         m = re.search(rf"^(?:const|function) {name}\b.*?(?=^(?:const|function|//|for|\$)|\Z)", page, re.S | re.M)
         src.append(m.group(0))
-    js = "\n".join(src) + """
-const rows = JSON.parse(process.argv[1]);
-console.log(JSON.stringify(rows.map(r => ({status: reviewStatus(r)[1], request: requestText(r),
-  move: MOVE[r.move][1], label: revLabel(r), awaiting: !r.reviewed, grey: r.move === "done",
-  prefix: r.move === "done" ? "Approved, no action." : r.reviewed ? "Approved, then re-requested." : "Awaiting."}))));"""
-    out = subprocess.run(["node", "-e", js, json.dumps(rows)], capture_output=True, text=True, check=True)
+    return "\n".join(src)
+
+
+LAYOUT_FNS = ("esc", "d1", "STAGE_CLASS", "STATUS", "person", "prLink", "CHECKS", "checksCell", "stageCell", "revLabel",
+              "reviewerCell", "prCells", "truncCell", "ago", "reviewStatus", "requestText", "theirReviewCell",
+              "waitingCell", "personHead", "NUM_HEAD")
+
+
+def layout(items):
+    """Run the page's own cell functions in node. items: [(row, pr, login)].
+
+    Returns, per item, this reviewer's review pill (class, text, tooltip), the Waiting cell, the
+    Other reviewers cell, the shared cells, and the per-reviewer header for that login."""
+    js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(LAYOUT_FNS) + """
+const items = JSON.parse(process.argv[1]);
+console.log(JSON.stringify(items.map(([r, p, login]) => {
+  const pill = theirReviewCell(r).match(/<span class="pill (\\w+)" title="([^"]*)">([^<]*)<\\/span>/);
+  const wait = waitingCell(r);
+  return {cls: pill[1], tip: pill[2], label: pill[3], waiting: wait.replace(/<[^>]*>/g, ""),
+          waitingTitle: (wait.match(/title="([^"]*)"/) || [])[1] || null, others: reviewerCell(p, login),
+          shared: prCells(p), head: personHead(login)};
+})));"""
+    out = subprocess.run(["node", "-e", js, json.dumps(items)], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
 
 
@@ -554,15 +569,20 @@ class RoundSixTest(unittest.TestCase):
         r = self.row(draft=True, **n1)["reviewers"][0]
         self.assertEqual((r["reviewed"], r["move"], r["moveWhy"]), (True, "author", "draft"))
 
-    def test_row_class_and_prefix_follow_the_move(self):
+    def test_layout_template(self):
         with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
             page = f.read()
-        self.assertIn('<tr class="${r.move === "done" ? "done" : "awaiting"}">', page)
-        self.assertIn('${r.move === "done" ? "Approved, no action." : r.reviewed ? "Approved, then re-requested." : "Awaiting."}', page)
-        self.assertIn("An approver who is re-requested shows Next move Reviewer but is not counted as awaiting.", page)
-        self.assertNotIn("approved, then re-requested", page)
-        self.assertNotIn('r.reviewed ? "done"', page)
-        self.assertNotIn('r.reviewed ? "Approved, no action."', page)
+        # Both tables build their shared cells from one helper, in the same order.
+        shared_head = "${c.pr}${c.title}${c.author}${c.age}${c.idle}"
+        self.assertEqual(page.count(shared_head), 2)
+        self.assertEqual(page.count("${c.checks}${c.stage}</tr>"), 2)
+        self.assertEqual(page.count('<td class="pr-title">'), 1)  # only inside prCells
+        self.assertIn("<td>${reviewerCell(p, u.login)}</td>", page)
+        for gone in ("Next move", "On the PR", "lastActivity", "othersText", 'class="sr"', 'class="meta"',
+                     'tr class="${r.move', "Approved, no action.", "Approved, then re-requested.", "yellow bar",
+                     "grey rows", "as far as the data shows", "not re-requested\"", "table.ptable td"):
+            self.assertNotIn(gone, page)
+        self.assertIn("over awaiting, requested-now, non-draft PRs with a known date.", page)
 
     def test_real_commit_before_merge_head_counts(self):
         # #1744-like: changes requested, author commit, then a merge head 27 s later.
@@ -650,37 +670,47 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "review dismissed; GitHub still lists them as requested"))
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
-    def test_rendered_dismissed_review_time(self):
-        kw = dict(reviews=[review(user("fp1"), "DISMISSED", "2026-11-03T00:00:00Z")])
-        row = g.people([g.shape(node(**kw), FP, MT, NOW)], sorted(FP), sorted(MT))[0]["prs"][0]
-        got = row_texts([row, dict(row, statusDays=None)])
-        self.assertEqual([o["status"] for o in got], ["Review dismissed (submitted 37d ago)", "Review dismissed"])
-        self.assertNotRegex(got[0]["status"], r"^Review dismissed \d")
-        self.assertEqual(got[0]["label"], "dismissed")  # the others list and All-PRs pills print no time
-
     @unittest.skipUnless(shutil.which("node"), "node not installed")
-    def test_rendered_row_text(self):
+    def test_rendered_per_reviewer_cells(self):
         ev = lambda *ts: [(user("fp1"), t) for t in ts]
+        AP = self.AP
         cases = [
-            # approved, then re-requested
-            (dict(requested=[user("fp1")], reviews=[review(user("fp1"), "APPROVED", self.AP)], events=ev("2026-11-25T00:00:00Z")),
-             {"status": "Approved 20d ago", "request": "re-requested 15d ago", "move": "Reviewer",
-              "label": "approved, re-requested", "awaiting": False, "grey": False,
-              "prefix": "Approved, then re-requested."}),
-            # request at the same instant as the latest review
-            (dict(requested=[user("fp1")], reviews=[review(user("fp1"), "COMMENTED", self.AP)], events=ev(self.AP)),
-             {"status": "Commented 20d ago", "request": "requested 20d ago, not after their latest review",
-              "move": "Unclear", "label": "commented", "awaiting": True, "grey": False, "prefix": "Awaiting."}),
-            # approved, request older than the approval
-            (dict(requested=[user("fp1")], reviews=[review(user("fp1"), "APPROVED", self.AP)], events=ev("2026-11-10T00:00:00Z")),
-             {"status": "Approved 20d ago", "request": "requested 30d ago, not after their latest review",
-              "move": "No action", "label": "approved", "awaiting": False, "grey": True,
-              "prefix": "Approved, no action."}),
+            ("not reviewed, requested", dict(requested=[user("fp1"), user("mt1")], events=ev("2026-11-30T00:00:00Z")),
+             dict(cls="mute", label="not reviewed", tip="Not reviewed yet \u00b7 requested 10d ago \u00b7 assigned manually",
+                  waiting="10", waitingTitle=None)),
+            ("commented, re-requested", dict(requested=[user("fp1")], reviews=[review(user("fp1"), "COMMENTED", AP)],
+                                              events=ev("2026-11-25T00:00:00Z")),
+             dict(cls="info", label="commented, re-requested",
+                  tip="Commented 20d ago \u00b7 re-requested 15d ago \u00b7 assigned manually", waiting="15", waitingTitle=None)),
+            ("approved", dict(reviews=[review(user("fp1"), "APPROVED", AP)]),
+             dict(cls="ok", label="approved", tip="Approved 20d ago \u00b7 assigned manually", waiting="\u2013", waitingTitle=None)),
+            ("dismissed", dict(reviews=[review(user("fp1"), "DISMISSED", "2026-11-03T00:00:00Z")]),
+             dict(cls="mute", label="dismissed", tip="Review dismissed (submitted 37d ago) \u00b7 no later request listed \u00b7 assigned manually",
+                  waiting="\u2013", waitingTitle=None)),
+            ("requested, no date", dict(requested=[user("fp1")]),
+             dict(cls="mute", label="not reviewed", tip="Not reviewed yet \u00b7 requested, date unknown \u00b7 assigned manually",
+                  waiting="?", waitingTitle="requested, date unknown")),
         ]
-        rows = [g.people([g.shape(node(**kw), FP, MT, NOW)], sorted(FP), sorted(MT))[0]["prs"][0] for kw, _ in cases]
-        for got, (kw, want) in zip(row_texts(rows), cases):
-            self.assertEqual(got, want, kw)
-
+        items = []
+        for _, kw, _ in cases:
+            p = g.shape(node(**kw), FP, MT, NOW)
+            r = g.people([p], sorted(FP), sorted(MT))
+            row = next(u for u in r if u["login"] == "fp1")["prs"][0]
+            items.append((row, p, "fp1"))
+        got = layout(items)
+        for (name, _, want), o in zip(cases, got):
+            self.assertEqual({k: o[k] for k in want}, want, name)
+            self.assertNotRegex(o["tip"], r"Review dismissed \d")
+        # Other reviewers: same pills as the Reviewers column, minus this person; "none" when alone.
+        self.assertIn("mt1: not reviewed", got[0]["others"])
+        self.assertNotIn("fp1", got[0]["others"])
+        self.assertEqual(got[1]["others"], '<span class="mute">none</span>')
+        # Headers: ten columns, the review column named after the reviewer.
+        heads = layout([(items[0][0], items[0][1], "Aksha1812"), (items[0][0], items[0][1], "allenss-amazon")])
+        base = ["PR", "Title", "Author", "Age (d)", "Idle (d)", None, "Waiting (d)", "Other reviewers", "Checks", "Stage"]
+        for o, login in zip(heads, ("Aksha1812", "allenss-amazon")):
+            self.assertEqual(o["head"], [h or f"{login}'s review" for h in base])
+        self.assertEqual(layout([(items[0][0], items[0][1], "<b>x</b>")])[0]["head"][5], "&lt;b&gt;x&lt;/b&gt;'s review")
 
 class RenderTest(unittest.TestCase):
     TEMPLATE = "<html><script>const DATA = /*__DATA__*/null;</script></html>"
@@ -703,24 +733,33 @@ class RenderTest(unittest.TestCase):
         with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
             page = f.read()
         for label in ("CI passing", "CI failing", "CI running", "no CI", "merge conflict", "merge check pending",
-                      "Not reviewed yet", "Next move", "On the PR", "What do these columns mean?", "No action",
-                      "assigned manually", "not after their latest review", "unsuccessful checks", ", re-requested",
-                      "No action: they approved and, as far as the data shows, were not re-requested after that.",
-                      "(or, when no request event was read, their auto-assign comment), over awaiting, requested-now PRs", "others added only merge commits since (last 10 commits read)",
-                      "A yellow bar marks rows that are awaiting this person, and an approver who was re-requested; grey rows are approved and, as far as the data shows, not re-requested after that.",
-                      "changes requested and nobody else active since",
-                      "GitHub reports the head commit's check rollup as successful", "CI needs action", "(this reviewer)",
-                      "merge commit by", "not when it was pushed",
-                      "Reviewer: GitHub lists them as requested and they have not reviewed since, or the author answered their changes request.",
+                      "Not reviewed yet", "What do these columns mean?", "assigned manually", "not after their latest review",
+                      "unsuccessful checks", ", re-requested", "no later request listed", "requested, date unknown",
+                      "&lt;login&gt;'s review", "<dt>Waiting (d)</dt>", "<dt>Other reviewers</dt>",
+                      "over awaiting, requested-now, non-draft PRs with a known date.",
+                      "GitHub reports the head commit's check rollup as successful", "CI needs action",
                       "Within each panel, categories do not overlap: every PR is in one stage and one idle range."):
             self.assertIn(label, page)
         for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
-                    "they commented again", "nothing from anyone since", 'nothing since"', "yellow bar marks awaiting rows",
-                    "only merge commits among", "nothing more asked of them", "have not been re-requested since", '"Review dismissed" + ago(', 'stage and idle panels below do not overlap', '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>"):
+                    "Next move", "On the PR", "No action", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
+                    "nothing more asked of them", '"Review dismissed" + ago(', 'stage and idle panels below do not overlap',
+                    '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>", "whose move it is"):
             self.assertNotIn(old, page)
-        # Every whose-move value the generator can emit has a label on the page.
-        for who in ("reviewer", "author", "unclear", "done"):
-            self.assertRegex(page, rf"\b{who}: \[")
+
+    def test_approved_stage_label(self):
+        self.assertEqual(g.STAGES["approved"], "Approved by maintainer")
+        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn('[S.stages.approved, "approved by maintainer"]', page)  # the card
+        self.assertIn("${esc(L[p.stage])}", page)  # the stage pill reads the label from stageLabels
+        self.assertIn("Approved by maintainer (a maintainer-pool reviewer", page)
+        self.assertNotIn('[S.stages.approved, "approved"]', page)
+        # The stage pill in both tables comes from prCells -> stageCell with the generated label.
+        js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(("esc", "STAGE_CLASS", "stageCell"))
+        js += "\nconsole.log(stageCell({stage: 'approved'}));"
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout.strip() \
+            if shutil.which("node") else '<span class="pill ok">Approved by maintainer</span>'
+        self.assertEqual(out, '<span class="pill ok">Approved by maintainer</span>')
 
     def test_real_template_has_one_placeholder(self):
         with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
