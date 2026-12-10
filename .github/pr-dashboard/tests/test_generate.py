@@ -1046,7 +1046,7 @@ def site_data():
     """fixture_data() with the top-level fields build() adds, as generate.py writes it."""
     d = fixture_data()
     d.update({"repo": "o/r", "poolsMissing": False, "generatedAt": "2026-12-10 00:00 UTC",
-              "generatedAtIso": GEN_ISO, "stageLabels": g.STAGES})
+              "generatedAtIso": GEN_ISO, "stageLabels": g.STAGES, "authors": g.authors(d["prs"], FIXTURE_NOW)})
     return d
 
 
@@ -1054,29 +1054,33 @@ def site_data():
 FAKE_DOM = """globalThis.FAKE = (() => {
   const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}});
   const els = {}, tbody = el();
-  globalThis.document = {getElementById: id => els[id] ??= el(), querySelectorAll: () => [], querySelector: () => tbody};
-  return {els, tbody};
+  // HEADS (optional, set before this): [[num, key, label]] header cells; FAKE.click(label) clicks one.
+  const heads = (globalThis.HEADS || []).map(([num, k, label]) => { const h = {label, dataset: {k},
+    classList: {contains: c => c === "num" && !!num}, setAttribute(a, v) { h[a] = v; }, removeAttribute(a) { delete h[a]; }};
+    h.querySelector = () => ({addEventListener: (e, f) => { h.click = f; }}); return h; });
+  globalThis.document = {getElementById: id => els[id] ??= el(), querySelectorAll: () => heads, querySelector: () => tbody};
+  return {els, tbody, heads, click: label => heads.find(h => h.label === label).click()};
 })();
 """
 
 
 def run_page(template, data, body, root="../", pre=""):
     """Run a rendered page's scripts in node on FAKE_DOM, then body; returns what body prints as JSON."""
-    js = FAKE_DOM + pre + page_script(template, data, root) + "\n{\n" + body + "\nprocess.exit(0);\n}"
+    js = pre + FAKE_DOM + page_script(template, data, root) + "\n{\n" + body + "\nprocess.exit(0);\n}"
     return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
 
 
 class SiteTest(unittest.TestCase):
     """The site layout: main page, reviewers page, shared assets, one data.json, relative links."""
-    PAGES = {"main.html": ("./", "Home"), "reviewers.html": ("../", "Reviewers")}
+    PAGES = {"main.html": ("./", "Home"), "reviewers.html": ("../", "Reviewers"), "authors.html": ("../", "Authors")}
 
     def test_write_site_layout(self):
         data = site_data()
         with tempfile.TemporaryDirectory() as out:
             g.write_site(out, data)
             files = sorted(os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs)
-            self.assertEqual(files, ["assets/shared.css", "assets/shared.js", "data.json", "index.html",
-                                     "reviewers/index.html"])
+            self.assertEqual(files, ["assets/shared.css", "assets/shared.js", "authors/index.html", "data.json",
+                                     "index.html", "reviewers/index.html"])
             with open(os.path.join(out, "data.json"), encoding="utf-8") as f:
                 self.assertEqual(json.load(f), json.loads(json.dumps(data)))
             for name in g.ASSETS:
@@ -1087,7 +1091,9 @@ class SiteTest(unittest.TestCase):
                 with open(os.path.join(out, path), encoding="utf-8") as f:
                     embedded[path] = json.loads(re.search(r"const DATA = (.*);\nconst ROOT", f.read()).group(1))
         # The reviewers page carries the same data as before; the main page only what it shows.
-        self.assertEqual(embedded["reviewers/index.html"], json.loads(json.dumps(data)))
+        self.assertEqual(embedded["reviewers/index.html"],
+                         json.loads(json.dumps({k: v for k, v in data.items() if k != "authors"})))
+        self.assertEqual(set(embedded["authors/index.html"]), set(data) - {"people", "poolsMissing"})
         self.assertEqual(set(embedded["index.html"]), {"repo", "generatedAt", "generatedAtIso", "stageLabels", "summary"})
 
     def test_pages_load_shared_assets_by_relative_paths(self):
@@ -1137,6 +1143,134 @@ class SiteTest(unittest.TestCase):
         self.assertIn("Generated 2026-12-10 00:00 UTC", got["sub"])
         self.assertIn('<a href="./data.json">data.json</a>', got["foot"])
 
+
+def author_nodes():
+    """Authors with every per-author count: alice (3 PRs), carol (2), bob, Dave and the bot valkeyrie-ops."""
+    cr = [review(user("fp1"), "CHANGES_REQUESTED", "2026-11-20T00:00:00Z")]
+    ops = node(number=5, author="x", created="2026-12-01T00:00:00Z", committed="2026-12-01T00:00:00Z")
+    ops["author"] = bot("valkeyrie-ops")
+    return [
+        node(number=1, author="alice", created="2026-11-01T00:00:00Z", requested=[user("fp1")]),
+        node(number=2, author="alice", created="2026-12-09T12:00:00Z", committed="2026-12-09T12:00:00Z",
+             reviews=cr, rollup="FAILURE", mergeable="CONFLICTING"),
+        node(number=3, author="alice", draft=True, created="2026-12-08T00:00:00Z", committed="2026-12-08T00:00:00Z",
+             rollup="FAILURE"),
+        node(number=4, author="bob", reviews=[review(user("mt1"), "APPROVED", "2026-11-21T00:00:00Z")],
+             mergeable="CONFLICTING"),
+        ops,
+        node(number=6, author="carol", reviews=[review(user("fp1"), "APPROVED", "2026-11-21T00:00:00Z")]),
+        node(number=7, author="Dave", reviews=[review(user("zed"), "COMMENTED", "2026-11-21T00:00:00Z")]),
+        node(number=8, author="carol", draft=True),
+    ]
+
+
+def author_data():
+    prs = [g.shape(n, FP, MT, NOW) for n in author_nodes()]
+    return {"repo": "o/r", "poolsMissing": False, "generatedAt": "2026-12-10 00:00 UTC", "generatedAtIso": GEN_ISO,
+            "stageLabels": g.STAGES, "summary": g.summarize(prs, NOW), "people": g.people(prs, sorted(FP), sorted(MT)),
+            "prs": prs, "authors": g.authors(prs, NOW)}
+
+
+AUTHOR_COUNTS = ("open", "drafts", "noHumanReview", "changesRequested", "approvedByMaintainer", "failing", "conflicts",
+                 "failingOrConflict")
+
+
+class AuthorsTest(unittest.TestCase):
+    def test_counts_and_order(self):
+        a = {x["login"]: x for x in author_data()["authors"]}
+        # Most open PRs first, then login (case-insensitive): alice 3, carol 2, then bob, Dave, valkeyrie-ops.
+        self.assertEqual([x["login"] for x in author_data()["authors"]], ["alice", "carol", "bob", "Dave", "valkeyrie-ops"])
+        want = {"alice": (3, 1, 1, 1, 0, 2, 1, 2), "bob": (1, 0, 0, 0, 1, 0, 1, 1), "carol": (2, 1, 0, 0, 0, 0, 0, 0),
+                "Dave": (1, 0, 0, 0, 0, 0, 0, 0), "valkeyrie-ops": (1, 0, 1, 0, 0, 0, 0, 0)}
+        self.assertEqual({k: tuple(a[k][f] for f in AUTHOR_COUNTS) for k in a}, want)
+        self.assertEqual(a["valkeyrie-ops"]["kind"], "bot")
+        self.assertEqual(a["alice"]["kind"], "user")
+        # PRs oldest first; oldest and median age in exact seconds as of the generation time.
+        self.assertEqual(a["alice"]["prs"], [1, 3, 2])
+        self.assertEqual((a["alice"]["oldest"], a["alice"]["oldestAgeSeconds"]), (1, 39 * 86400.0))
+        self.assertEqual(a["alice"]["medianAgeSeconds"], 2 * 86400.0)
+        self.assertEqual(a["carol"]["medianAgeSeconds"], 39 * 86400.0)
+
+    def test_groups_that_must_not_overlap(self):
+        d = author_data()
+        prs = {p["number"]: p for p in d["prs"]}
+        for a in d["authors"]:
+            ps = [prs[n] for n in a["prs"]]
+            groups = [{p["number"] for p in ps if p["draft"]},
+                      {p["number"] for p in ps if not p["draft"] and not p["humanReviewed"]},
+                      {p["number"] for p in ps if p["stage"] == "changes"},
+                      {p["number"] for p in ps if p["stage"] == "approved"}]
+            self.assertEqual(sum(map(len, groups)), len(set().union(*groups)), a["login"])
+            self.assertLessEqual(len(set().union(*groups)), a["open"])
+            self.assertEqual(a["failingOrConflict"],
+                             len({p["number"] for p in ps if p["checks"] == "fail" or p["conflict"]}))
+        # Every PR is under exactly one author, so the authors' open PRs add up to the open count.
+        self.assertEqual(sum(a["open"] for a in d["authors"]), d["summary"]["open"])
+        self.assertEqual(sorted(n for a in d["authors"] for n in a["prs"]), sorted(prs))
+
+    def test_build_adds_only_authors(self):
+        orig = g.fetch_pools, g.fetch_prs
+        g.fetch_pools, g.fetch_prs = (lambda *a: (["fp1"], ["mt1"])), (lambda *a: author_nodes())
+        try:
+            data = g.build("t", "o", "r", NOW)
+        finally:
+            g.fetch_pools, g.fetch_prs = orig
+        self.assertEqual(list(data), ["repo", "poolsMissing", "generatedAt", "generatedAtIso", "stageLabels", "summary",
+                                      "people", "prs", "authors"])
+        self.assertEqual(data["authors"], g.authors(data["prs"], NOW))
+
+    @needs_node
+    def test_authors_page(self):
+        heads = re.findall(r'<div( class="num")? data-k="(\w+)"><button type="button">([^<]+)</button>',
+                           read_src("authors.html"))
+        self.assertEqual([h[2] for h in heads], ["Author", "Open PRs", "Drafts", "No human review (non-draft)",
+                                                 "Changes requested", "Approved by maintainer", "Failing / conflicted",
+                                                 "Oldest", "Median age"])
+        data = {k: author_data()[k] for k in g.SITE_PAGES[2][2]}
+        body = r"""
+const who = () => [...FAKE.els.authorRows.innerHTML.matchAll(/<div class="who">([^<]*)<\/div>/g)].map(m => m[1]);
+const out = {initial: who(), count: FAKE.els.count.textContent, html: FAKE.els.authorRows.innerHTML};
+FAKE.click("Oldest"); out.oldest = who();
+FAKE.click("Author"); out.az = who(); FAKE.click("Author"); out.za = who();
+FAKE.els.q.value = "ALI"; drawAuthors(); out.filtered = who(); out.fcount = FAKE.els.count.textContent;
+console.log(JSON.stringify(out));"""
+        got = run_page("authors.html", data, body, pre=f"globalThis.HEADS = {json.dumps(heads)};\n")
+        self.assertEqual(got["initial"], ["alice", "carol", "bob", "Dave", "valkeyrie-ops"])
+        self.assertEqual(got["count"], "5 of 5 authors")
+        self.assertEqual(got["oldest"][:3], ["alice", "carol", "bob"])  # 39 days each, then open PRs, then login
+        self.assertEqual(got["az"], ["alice", "bob", "carol", "Dave", "valkeyrie-ops"])
+        self.assertEqual(got["za"], got["az"][::-1])
+        self.assertEqual((got["filtered"], got["fcount"]), (["alice"], "1 of 5 authors"))
+        # One expandable row per author; its summary numbers in the header order.
+        rows = got["html"].split('<details class="person">')[1:]
+        stats = [re.findall(r"<b>([^<]*)</b>", r) for r in rows]
+        self.assertEqual(stats[0], ["3", "1", "1", "1", "0", "2", "39d", "2d"])  # alice
+        # Expanded: PR | Title | Age | Idle | Reviewers | Checks | Stage, cells from prCells, no Author column.
+        self.assertEqual(re.findall(r'<th(?: class="num")?>([^<]*)</th>', rows[0]),
+                         ["PR", "Title", "Age", "Idle", "Reviewers", "Checks", "Stage"])
+        alice_rows = rows[0].split("<tbody>")[1].split("<tr>")[1:]
+        self.assertEqual([re.search(r">#(\d+)<", r).group(1) for r in alice_rows], ["1", "3", "2"])
+        self.assertEqual([r.count("<td") for r in alice_rows], [7, 7, 7])
+        self.assertNotIn("https://github.com/alice", rows[0].split("<tbody>")[1])  # no Author cell
+        for want in ("fp1: changes requested", "CI failing", "merge conflict", '<span class="pill bad">Changes requested</span>'):
+            self.assertIn(want, alice_rows[2])
+        # A user links to their PRs on GitHub and their profile; the bot gets neither, as in the Author column.
+        self.assertIn("author%3Aalice", rows[0])
+        self.assertIn('<a href="https://github.com/alice">alice</a>', rows[0])
+        self.assertNotIn("<a href", rows[4].split("<table")[0].split("</summary>")[1])
+        self.assertIn("by valkeyrie-ops:", rows[4])
+
+    def test_authors_page_labels(self):
+        src = read_src("authors.html")
+        for label in ("<dt>Open PRs</dt>", "<dt>Drafts</dt>", "<dt>No human review (non-draft)</dt>",
+                      "<dt>Changes requested</dt>", "<dt>Approved by maintainer</dt>", "<dt>Failing / conflicted</dt>",
+                      "<dt>Overlaps</dt>", "<dt>Oldest / median age</dt>", "<dt>Expanded rows</dt>", "<dt>Durations</dt>",
+                      "<dt>Bots</dt>", "a PR with both counts once",
+                      "Failing / conflicted can overlap any of the others, drafts included.",
+                      "${c.pr}${c.title}${c.age}${c.idle}<td>${reviewerCell(p)}</td>${c.checks}${c.stage}"):
+            self.assertIn(label, src)
+        self.assertNotIn("${c.author}", src)
+        self.assertNotIn('<td class="', src)  # every cell comes from the shared helpers
 
 class NeedsNodeTest(unittest.TestCase):
     """needs_node: run with node; without it, fail on GitHub Actions and skip elsewhere."""

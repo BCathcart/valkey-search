@@ -3,7 +3,8 @@
 
 Reads open PRs and the reviewer pools (.github/reviewer-pools.json) from the
 upstream repo once and writes the site into <out>: index.html (main page),
-reviewers/index.html, assets/ (shared CSS and JS) and data.json. It reads no
+reviewers/index.html, authors/index.html, assets/ (shared CSS and JS) and
+data.json. It reads no
 issue. Definitions are this dashboard's own; see README.md.
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
@@ -31,6 +32,8 @@ SITE_PAGES = (
     ("main.html", "index.html", ("repo", "generatedAt", "generatedAtIso", "stageLabels", "summary")),
     ("reviewers.html", "reviewers/index.html",
      ("repo", "poolsMissing", "generatedAt", "generatedAtIso", "stageLabels", "summary", "people", "prs")),
+    ("authors.html", "authors/index.html",
+     ("repo", "generatedAt", "generatedAtIso", "stageLabels", "summary", "authors", "prs")),
 )
 # Loaded by every page from <out>/assets/.
 ASSETS = ("shared.css", "shared.js")
@@ -570,6 +573,39 @@ def people(prs, fp_pool, mt_pool):
     return out
 
 
+def authors(prs, now):
+    """Per-author counts: one entry per login with an open PR (bots and automation accounts included).
+
+    Order: most open PRs first, then login. Drafts, noHumanReview, changesRequested and approvedByMaintainer
+    never overlap (a draft is in the Draft stage, and a PR without a human review is in Ready to review);
+    failing, conflicts and failingOrConflict can overlap any of them.
+    """
+    by = {}
+    for p in prs:
+        by.setdefault(p["author"], []).append(p)
+    out = []
+    for login, ps in by.items():
+        ps = sorted(ps, key=lambda p: (parse_ts(p["createdAt"]), p["number"]))  # oldest first
+        ages = [exact_seconds(now, p["createdAt"]) for p in ps]
+        out.append({
+            "login": login, "kind": ps[0]["authorKind"],
+            "open": len(ps),
+            "drafts": sum(1 for p in ps if p["draft"]),
+            "noHumanReview": sum(1 for p in ps if not p["draft"] and not p["humanReviewed"]),
+            "changesRequested": sum(1 for p in ps if p["stage"] == "changes"),
+            "approvedByMaintainer": sum(1 for p in ps if p["stage"] == "approved"),
+            "failing": sum(1 for p in ps if p["checks"] == "fail"),
+            "conflicts": sum(1 for p in ps if p["conflict"]),
+            "failingOrConflict": sum(1 for p in ps if p["checks"] == "fail" or p["conflict"]),
+            "oldest": ps[0]["number"],
+            "oldestAgeSeconds": ages[0],
+            "medianAgeSeconds": exact_median(ages),
+            "prs": [p["number"] for p in ps],
+        })
+    out.sort(key=lambda a: (-a["open"], a["login"].lower(), a["login"]))
+    return out
+
+
 def render(template, data):
     if template.count(PLACEHOLDER) != 1:
         raise RuntimeError(f"template must contain exactly one {PLACEHOLDER}")
@@ -589,6 +625,7 @@ def build(token, owner, repo, now):
         "generatedAtIso": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "stageLabels": STAGES,
         "summary": summarize(prs, now), "people": people(prs, fp_pool, mt_pool), "prs": prs,
+        "authors": authors(prs, now),
     }
 
 
@@ -619,7 +656,8 @@ def main():
     data = build(token, owner, repo, datetime.now(timezone.utc))
     write_site(args.out, data)
     s = data["summary"]
-    print(f"{s['open']} open PRs, {len(data['people'])} people, median age {s['medianAge']}d -> {args.out}/")
+    print(f"{s['open']} open PRs, {len(data['people'])} people, {len(data['authors'])} authors, "
+          f"median age {s['medianAge']}d -> {args.out}/")
 
 
 if __name__ == "__main__":

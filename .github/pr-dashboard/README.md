@@ -15,6 +15,7 @@ data and the reviewer pools file; it reads no issue.
 |---|---|
 | `<dir>/index.html` | Main page: the site title, what the site is and when it was generated, one link card per dashboard (Reviewers, Authors, Backports) with one sentence on what it answers, and the headline cards of the reviewers page. The Backports card carries no number. |
 | `<dir>/reviewers/index.html` | The reviewers page described below. |
+| `<dir>/authors/index.html` | The authors page (see Authors page): each author's open PRs and how their review is going. |
 | `<dir>/assets/shared.css`, `<dir>/assets/shared.js` | Styles and helpers every page loads. |
 | `<dir>/data.json` | All of the data, for recounting by script. |
 
@@ -25,7 +26,7 @@ Every page starts with the same navigation (Home, Reviewers, Authors, Backports;
 ## Files
 
 - `generate.py`: fetches the data and writes the site (see Site layout) into an output directory. Python 3 standard library only.
-- `main.html`, `reviewers.html`: the page templates (`SITE_PAGES` in `generate.py` lists each one, where it is written and which data it embeds). The generator replaces the single `/*__DATA__*/null` placeholder in each with the data and fails if there is not exactly one.
+- `main.html`, `reviewers.html`, `authors.html`: the page templates (`SITE_PAGES` in `generate.py` lists each one, where it is written and which data it embeds). The generator replaces the single `/*__DATA__*/null` placeholder in each with the data and fails if there is not exactly one.
 - `shared.css`, `shared.js`: what every page shares, copied to `assets/`: the colour variables (light and dark) and all styles; `esc`, `since`, `dur`, the pill and cell helpers (`checksCell`, `stageCell`, `reviewerCell`, `prCells`), the headline cards, table sorting, the navigation and the freshness line. A page defines `DATA` and `ROOT` (its relative path to the site root), loads `shared.js`, then runs its own code.
 - `tests/test_generate.py`: standard-library `unittest` tests for reviewer classification, the Reviewed rule, trusted auto-assign comments, the pools fallback, waits, idle and its ranges, last activity, head-commit attribution, the next-move rule, failed-check counts, page labels, truncation, hostile titles and the site layout.
 - `../workflows/pr-review-dashboard.yml`: runs the tests and the generator on a schedule (minutes 7, 27 and 47 of every hour) and on manual dispatch, then deploys `_site` with `actions/upload-pages-artifact` and `actions/deploy-pages`. A push trigger on `crew/pr-review-dashboard-v2` exists only for the fork trial and must be removed before an upstream PR. The jobs run only in `valkey-io/valkey-search` and `BCathcart/valkey-search`; the fork clause is also trial-only and goes with the push trigger.
@@ -98,6 +99,24 @@ Each expanded reviewer's table uses the same columns, cell code and header style
 - **Other reviewers**: the Reviewers-column pills for every other reviewer of the PR; "none" when there is no other.
 
 - **Durations**: every age, idle time, wait and "N ago" on the page is the exact time since the event as of the page's generation time (`generatedAtIso`, the "Generated" line, not the reader's clock), cut down to a whole hour under a day ("4h"; "<1h" under an hour, or when the event is later than the generation time), then to a whole day ("1d", "120d"); never with a decimal point. 1.42 hours shows "1h", 22.82 hours "22h", 1.97 days "1d". The page computes it from the event timestamps in `data.json`; medians and the oldest wait come from exact fields in seconds (`medianAgeSeconds`, `oldest.ageSeconds`, `medianIdleHumanSeconds`, `oldestWaitSeconds`, `medianWaitSeconds`). The `...Days` fields in `data.json` are rounded to 0.1 day and are not used for the printed durations.
+
+### Authors page
+
+One expandable row per author with at least one open PR, bots and automation accounts (by the Bots rule above, for example `valkeyrie-ops`) included. A bot's name is not linked to a GitHub profile and its row has no GitHub search link, as in the Author column of All open PRs. Above the list, a search box filters by author login (substring, any letter case) and every column heading sorts with the same helper as All open PRs (`sortable` in `shared.js`): the first click sorts numbers largest first and text A to Z, the next flips it. Default order: most open PRs first, then login (case-insensitive). The sort headings are hidden on narrow screens (under 760 px), like the reviewer header row, so the list keeps its default order there.
+
+Summary columns, in this order, each from `authors` in `data.json`:
+
+- **Open PRs** (`open`): the author's open PRs, drafts included.
+- **Drafts** (`drafts`): open PRs that are drafts.
+- **No human review (non-draft)** (`noHumanReview`): non-draft PRs with no review from a non-bot, non-author account (the same rule as the "no human review (non-draft)" card).
+- **Changes requested** (`changesRequested`): PRs in the Changes requested stage.
+- **Approved by maintainer** (`approvedByMaintainer`): PRs in the Approved by maintainer stage.
+- **Failing / conflicted** (`failingOrConflict`): PRs failing CI or with a merge conflict; a PR with both counts once. `failing` and `conflicts` hold the two counts on their own (the expanded row's first line shows them).
+- **Oldest** (`oldestAgeSeconds`, PR `oldest`) and **Median age** (`medianAgeSeconds`): time since the author's oldest open PR was opened, and the median over all their open PRs, drafts included; exact seconds as of `generatedAtIso`, printed like every duration.
+
+**Overlaps**: Drafts, No human review, Changes requested and Approved by maintainer never overlap, because each one is a different stage (a PR with no human review is in Ready to review). The rest of Open PRs are Ready to review PRs that have a human review and Ready for maintainer PRs. Failing / conflicted can overlap any of them, drafts included. Each PR has one author, so the authors' Open PRs add up to the open count.
+
+Expanded rows: `PR | Title | Age | Idle | Reviewers | Checks | Stage`, oldest PR first (`prs`, PR numbers), built from the same shared cells as All open PRs (`prCells`, `reviewerCell`) without the Author column.
 
 ### In data.json only (not shown on the page)
 
