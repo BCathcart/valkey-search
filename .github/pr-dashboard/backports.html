@@ -195,7 +195,7 @@ $("unfinSub").textContent = (!anyBoard
   : !unreadRels.length ? "Every tracked (source PR, release) pair whose board status on that release's board is not Done. "
   : "Every tracked (source PR, release) pair whose board status on that release's board is not Done, plus every tracked pair of "
     + `${andList(unreadRels)}: ${unreadRels.length > 1 ? "their boards were" : "its board was"} not read, so the page cannot say which of those are Done. `)
-  + "A pair is tracked when the bot's comment names the release, its board status is \"To be backported\", or a sweep PR lists it. A PR for two releases has a row in each release's table and one row in All releases.";
+  + "A pair is tracked when the bot's comment names the release, its board status is \"To be backported\", or a sweep PR lists it.";
 for (const r of unfinished) {
   r.mergedSort = since(r.mergedAt) ?? -Infinity;
   r.stateRank = STATE_ORDER.indexOf(r.state);
@@ -270,7 +270,7 @@ const textMatch = () => { const raw = $("q").value.trim().toLowerCase(), numOnly
 function drawTable(name, all, shown, rowHtml, unit) {
   const t = TABLES[name], tie = (a, b) => a.number - b.number;
   shown.sort(byKey(t.st, tie));
-  const th = ([num, k, label]) => `<th${num ? ' class="num"' : ""} data-k="${k}"`
+  const th = ([num, k, label]) => `<th${num ? ' class="num"' : ""} data-k="${esc(k)}"`
     + (k === t.st.key ? ` aria-sort="${t.st.dir > 0 ? "ascending" : "descending"}"` : "") + `><button type="button">${esc(label)}</button></th>`;
   $(t.id).innerHTML = `<table aria-label="${esc(t.label)}"><thead><tr>${t.heads.map(th).join("")}</tr></thead><tbody>`
     + (shown.length ? shown.map(rowHtml).join("") : `<tr><td colspan="${t.heads.length}" class="mute">No source PRs match these filters.</td></tr>`)
@@ -295,7 +295,8 @@ function sortBy(name, key) {
   if (t.st.key === key) t.st.dir = -t.st.dir;
   else { t.st.key = key; t.st.dir = num ? -1 : 1; }
   render();
-  $(t.id).querySelector?.(`th[data-k="${key}"] button`)?.focus();  // the table was redrawn: keep keyboard focus
+  // The table was redrawn: keep keyboard focus. Matched on dataset, since a release name is not safe inside a selector.
+  [...($(t.id).querySelectorAll?.("th[data-k]") ?? [])].find(th => th.dataset.k === key)?.querySelector("button")?.focus();
 }
 for (const [name, t] of Object.entries(TABLES))
   $(t.id).addEventListener("click", e => { const th = e.target.closest?.("th[data-k]"); if (th) sortBy(name, th.dataset.k); });

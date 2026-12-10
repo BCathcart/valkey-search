@@ -872,6 +872,21 @@ class Polish(unittest.TestCase):
     """The page after the first live look: per-release and across-releases tables, the four steps, no "card"."""
 
     @needs_node
+    def test_hostile_release_name_in_the_table_headers(self):
+        """A release name comes from GitHub (a sweep's base branch): it must not reach the column keys unescaped."""
+        hostile = '9.9"><img src=x onerror="alert(1)">'
+        d = json.loads(json.dumps(polish_data()).replace('"1.1"', json.dumps(hostile)))
+        self.assertIn(hostile, d["releases"])
+        got = page_run(d, 'const before = FAKE.els.allTbl.innerHTML; sortBy("all", "s" + %s);'
+                          ' console.log(JSON.stringify({before, after: FAKE.els.allTbl.innerHTML, sections: FAKE.els.rels.innerHTML}));'
+                       % json.dumps(hostile))
+        key = 'data-k="s9.9&quot;&gt;&lt;img src=x onerror=&quot;alert(1)&quot;&gt;"'
+        for html in (got["before"], got["after"], got["sections"]):
+            self.assertNotIn("<img", html)
+        self.assertIn(key, got["before"])
+        self.assertIn(key + ' aria-sort="ascending"', got["after"])  # sorting by that column works
+
+    @needs_node
     def test_per_release_and_across_tables_add_up(self):
         d = polish_data()
         got = page_run(d, TABLES_JS)
