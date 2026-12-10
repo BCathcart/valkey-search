@@ -180,6 +180,14 @@ def days(now, ts):
     return (now - parse_ts(ts)).total_seconds() / 86400
 
 
+def exact_seconds(now, ts):
+    """Exact seconds from ts to the generation time as data.json shows it (generatedAtIso, whole seconds).
+
+    The page computes its durations from the same instant, so these and the page agree.
+    Negative when ts is later than the generation time (clock skew)."""
+    return (now.replace(microsecond=0) - parse_ts(ts)).total_seconds()
+
+
 def rnd(x):
     return None if x is None else round(x, 1)
 
@@ -289,13 +297,14 @@ def shape(node, fp_pool, mt_pool, now):
         else:
             pool = "other"
         requested_now = login in requested
-        wait = since = None
+        wait = since = wait_s = None
         if requested_now:
             # The last request event; an auto pick with no event (older than the
             # newest 100 events) falls back to its own auto-assign comment.
             since = last_request.get(login) or (auto_fp_at if login == auto_fp else None) \
                 or (auto_mt_at if login == auto_mt else None)
             wait = rnd(days(now, since)) if since else None
+            wait_s = exact_seconds(now, since) if since else None
         # A COMMENTED review does not clear a pending request on GitHub, so a
         # current request plus a review is a re-request only when the request
         # is later than the person's latest review.
@@ -331,6 +340,8 @@ def shape(node, fp_pool, mt_pool, now):
             "activeAfterAuthor": after_author,
             "statusDays": rnd(days(now, stand["submittedAt"])) if stand.get("submittedAt") else None,
             "dismissed": stand.get("state") == "DISMISSED",
+            # Exact values beside the rounded ones: the standing review's time and the wait in seconds.
+            "statusAt": stand.get("submittedAt") or None, "waitSeconds": wait_s,
         })
 
     if node["isDraft"]:
@@ -432,6 +443,10 @@ def median(xs):
     return rnd(statistics.median(xs)) if xs else None
 
 
+def exact_median(xs):
+    return statistics.median(xs) if xs else None
+
+
 def idle_ranges(idle):
     """Exclusive ranges over unrounded idle days: <=7, (7, 14], (14, 30], >30."""
     edges = (0,) + IDLE_BUCKETS
@@ -445,13 +460,15 @@ def idle_ranges(idle):
 
 def summarize(prs, now):
     ages = [p["ageDays"] for p in prs]
-    oldest = max(prs, key=lambda p: p["ageDays"], default=None)
+    # By the exact open time: two PRs in the same 0.1-day step must not put the younger one here.
+    oldest = min(prs, key=lambda p: parse_ts(p["createdAt"]), default=None)
     # Unrounded, so a PR idle 7.04 days counts as over 7.
     idle = [days(now, p["lastHumanActivityAt"]) for p in prs]
     return {
         "open": len(prs),
         "medianAge": median(ages),
-        "oldest": {"number": oldest["number"], "ageDays": oldest["ageDays"], "url": oldest["url"]} if oldest else None,
+        "oldest": {"number": oldest["number"], "ageDays": oldest["ageDays"], "url": oldest["url"],
+                   "ageSeconds": exact_seconds(now, oldest["createdAt"])} if oldest else None,
         "noHumanReview": sum(1 for p in prs if not p["draft"] and not p["humanReviewed"]),
         "failing": sum(1 for p in prs if p["checks"] == "fail"),
         "conflicts": sum(1 for p in prs if p["conflict"]),
@@ -465,6 +482,9 @@ def summarize(prs, now):
         "failingAndConflict": sum(1 for p in prs if p["checks"] == "fail" and p["conflict"]),
         "medianIdleHuman": median(idle),
         "truncated": sum(1 for p in prs if p["truncated"]),
+        # Exact medians in seconds, beside the rounded ones above, for the page to print.
+        "medianAgeSeconds": exact_median([exact_seconds(now, p["createdAt"]) for p in prs]),
+        "medianIdleHumanSeconds": exact_median([exact_seconds(now, p["lastHumanActivityAt"]) for p in prs]),
     }
 
 
@@ -486,6 +506,7 @@ def people(prs, fp_pool, mt_pool):
         # Drafts are not ready for review, so they stay out of wait statistics.
         timed = [n for n in requested if not by_num[n]["draft"]]
         waits = [rows[n]["waitDays"] for n in timed if rows[n]["waitDays"] is not None]
+        exact_waits = [rows[n]["waitSeconds"] for n in timed if rows[n]["waitSeconds"] is not None]
 
         def order_key(item):
             n, r = item
@@ -501,6 +522,8 @@ def people(prs, fp_pool, mt_pool):
             "unknownWait": len(timed) - len(waits),
             "oldestWait": max(waits) if waits else None,
             "medianWait": median(waits),
+            "oldestWaitSeconds": max(exact_waits) if exact_waits else None,
+            "medianWaitSeconds": exact_median(exact_waits),
             "auto": sum(1 for r in rows.values() if r["via"] == "auto"),
             "manual": sum(1 for r in rows.values() if r["via"] == "manual"),
             "unhealthy": sum(1 for n in awaiting if by_num[n]["checks"] == "fail" or by_num[n]["conflict"]),
@@ -512,6 +535,7 @@ def people(prs, fp_pool, mt_pool):
                      "requestedAt": r["requestedAt"], "reRequested": r["reRequested"],
                      "mergeSinceReview": r["mergeSinceReview"], "ownActiveDays": r["ownActiveDays"],
                      "activeAfterAuthor": r["activeAfterAuthor"],
+                     "statusAt": r["statusAt"], "waitSeconds": r["waitSeconds"],
                      "move": r["move"], "moveWhy": r["moveWhy"]}
                     for n, r in sorted(rows.items(), key=order_key)],
         })

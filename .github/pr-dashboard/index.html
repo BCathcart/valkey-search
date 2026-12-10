@@ -120,7 +120,7 @@
   <dt>Auto / manual</dt><dd>Auto: named by the reviewer auto-assign comment. Manual: requested or reviewing some other way.</dd>
   <dt>Failing / conflicted</dt><dd>Awaiting PRs whose CI is failing or that have a merge conflict.</dd>
   <dt>Expanded rows</dt><dd>The same columns as All open PRs (PR, Title, Author, Age, Idle, Checks, Stage), plus &lt;login&gt;'s review (named after the reviewer, for example "Aksha1812's review") and Other reviewers.</dd>
-  <dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is shown in whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>
+  <dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is the exact time since the event as of the page's generation time (the "Generated" line), cut down to whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>
   <dt>&lt;login&gt;'s review</dt><dd>The column named after the reviewer. One pill for this person's standing review: not reviewed, commented, changes requested, approved or dismissed, with ", re-requested" added when GitHub lists them as requested now and that request (or their auto-assign comment, when no request event was read) is later than their latest review. Hover it for the time of that review (for a dismissed review, when it was submitted), when they were requested, and whether they were auto-assigned or assigned manually.</dd>
   <dt>Other reviewers</dt><dd>Every other reviewer on the PR, shown as in the Reviewers column of All open PRs; "none" when there is no other.</dd>
   <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved by maintainer (a maintainer-pool reviewer's standing review is an approval and no pool reviewer requested changes).</dd>
@@ -143,7 +143,7 @@
     <th class="num" data-k="number"><button type="button">PR</button></th>
     <th data-k="title"><button type="button">Title</button></th>
     <th data-k="author"><button type="button">Author</button></th>
-    <th class="num" data-k="ageDays"><button type="button">Age</button></th>
+    <th class="num" data-k="ageSort"><button type="button">Age</button></th>
     <th class="num" data-k="idleSort"><button type="button">Idle</button></th>
     <th data-k="reviewersText"><button type="button">Reviewers</button></th>
     <th data-k="checksRank"><button type="button">Checks</button></th>
@@ -158,9 +158,12 @@
 const DATA = /*__DATA__*/null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-// Every duration on the page: whole hours under a day, then whole days (Math.floor of a value data.json
-// already rounded to 0.1 day); "<1h" under an hour.
-const dur = x => { if (x == null) return "-"; const h = x * 24; return h < 1 ? "<1h" : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(x)}d`; };
+// Every duration on the page is the exact time from an event to the page's generation time (generatedAtIso,
+// not the browser clock), cut down to whole hours under a day, then whole days; "<1h" under an hour or when
+// the event is later than the generation time. since(): exact seconds from an ISO timestamp, null when missing.
+const GEN = Date.parse(DATA.generatedAtIso);
+const since = ts => { const t = ts ? Date.parse(ts) : NaN; return Number.isNaN(t) ? null : (GEN - t) / 1000; };
+const dur = s => { if (s == null || Number.isNaN(s)) return "-"; const h = s / 3600; return h < 1 ? "<1h" : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(h / 24)}d`; };
 const STAGE_ORDER = ["draft", "review", "changes", "maintainer", "approved"];
 const STAGE_CLASS = {draft: "mute", review: "info", changes: "bad", maintainer: "warn", approved: "ok"};
 const STATUS = {"Approved": ["ok", "approved"], "Changes requested": ["bad", "changes requested"], "Commented": ["info", "commented"], "Pending": ["mute", "not reviewed"]};
@@ -198,8 +201,8 @@ function reviewerCell(p, skip) {
 // Cells shared by the All open PRs table and every per-reviewer table, so the two cannot drift.
 const prCells = p => ({
   pr: `<td class="num">${prLink(p)}</td>`, title: `<td class="pr-title">${esc(p.title)}${truncCell(p)}</td>`,
-  author: `<td>${person(p.author, p.authorKind)}</td>`, age: `<td class="num">${dur(p.ageDays)}</td>`,
-  idle: `<td class="num">${dur(p.idleDays)}</td>`, checks: `<td>${checksCell(p)}</td>`, stage: `<td>${stageCell(p)}</td>`,
+  author: `<td>${person(p.author, p.authorKind)}</td>`, age: `<td class="num">${dur(since(p.createdAt))}</td>`,
+  idle: `<td class="num">${dur(since(p.lastHumanActivityAt))}</td>`, checks: `<td>${checksCell(p)}</td>`, stage: `<td>${stageCell(p)}</td>`,
 });
 const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Only part of this PR's ${esc(p.truncated.join(", "))} was read">partial data</span>` : "";
 
@@ -220,15 +223,15 @@ setInterval(freshness, 60000);
 
 const cards = [
   [S.open, "open PRs"],
-  [dur(S.medianAge), "median age"],
-  [S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageDays)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
+  [dur(S.medianAgeSeconds), "median age"],
+  [S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageSeconds)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
   [S.noHumanReview, "no human review (non-draft)"],
   [S.failing, `failing CI (${S.failingAndConflict} also conflicted)`],
   [S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
   [S.drafts, "drafts"],
   [S.stages.maintainer, "ready for maintainer"],
   [S.stages.approved, "approved by maintainer"],
-  [dur(S.medianIdleHuman), "median idle (human)"],
+  [dur(S.medianIdleHumanSeconds), "median idle (human)"],
 ];
 $("cards").innerHTML = cards.map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
 
@@ -254,21 +257,22 @@ $("idleNote").textContent = `Each open PR is in exactly one range, so the ranges
   + `More than 14 days: ${S.idleHuman[">14d"]}. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.`;
 
 // Reviewer queues.
+// x: exact seconds (from since()).
 const ago = x => x == null ? "" : ` ${dur(x)} ago`;
 function reviewStatus(r) {
-  if (r.status === "Approved") return ["ok", "Approved" + ago(r.statusDays)];
-  if (r.status === "Changes requested") return ["bad", "Changes requested" + ago(r.statusDays)];
-  if (r.status === "Commented") return ["info", "Commented" + ago(r.statusDays)];
+  if (r.status === "Approved") return ["ok", "Approved" + ago(since(r.statusAt))];
+  if (r.status === "Changes requested") return ["bad", "Changes requested" + ago(since(r.statusAt))];
+  if (r.status === "Commented") return ["info", "Commented" + ago(since(r.statusAt))];
   // The query reads when the dismissed review was submitted, not when it was dismissed.
-  if (r.dismissed) return ["mute", "Review dismissed" + (r.statusDays == null ? "" : ` (submitted ${dur(r.statusDays)} ago)`)];
+  if (r.dismissed) return ["mute", "Review dismissed" + (r.statusAt == null ? "" : ` (submitted ${dur(since(r.statusAt))} ago)`)];
   return ["mute", "Not reviewed yet"];
 }
 function requestText(r) {
   if (r.requestedNow) {
     // "re-requested" only when the request is later than their latest review.
     if (r.waitDays == null) return "requested, date unknown";
-    if (r.reRequested) return `re-requested${ago(r.waitDays)}`;
-    return `requested${ago(r.waitDays)}` + (r.lastReviewDays != null ? ", not after their latest review" : "");
+    if (r.reRequested) return `re-requested${ago(since(r.requestedAt))}`;
+    return `requested${ago(since(r.requestedAt))}` + (r.lastReviewDays != null ? ", not after their latest review" : "");
   }
   return r.reviewed ? "" : "not requested now";
 }
@@ -292,8 +296,8 @@ function personHtml(u) {
       <div class="who">${esc(u.login)}</div>
       ${stat("awaiting", u.awaiting, u.awaiting >= 20 ? "bad" : u.awaiting >= 10 ? "warn" : "")}
       ${stat("requested now", u.requestedNow)}
-      ${stat("oldest wait", dur(u.oldestWait))}
-      ${stat("median wait", dur(u.medianWait))}
+      ${stat("oldest wait", dur(u.oldestWaitSeconds))}
+      ${stat("median wait", dur(u.medianWaitSeconds))}
       ${stat("auto", u.auto)}${stat("manual", u.manual)}
       ${stat("failing / conflicted", u.unhealthy, u.unhealthy ? "bad" : "")}
     </summary><div class="inner">
@@ -313,11 +317,13 @@ for (const p of DATA.prs) {
   p.reviewersText = p.reviewers.map(r => r.login).join(" ").toLowerCase();
   p.checksRank = {fail: 0, pending: 1, none: 2, pass: 3}[p.checks] - (p.conflict ? 0.5 : 0);
   p.stageRank = STAGE_ORDER.indexOf(p.stage);
-  p.idleSort = p.idleDays ?? -1;
+  // Sort on the exact seconds the cells print, not the rounded ...Days fields. No idle timestamp sorts lowest.
+  p.ageSort = since(p.createdAt);
+  p.idleSort = since(p.lastHumanActivityAt) ?? -Infinity;
 }
 $("fStage").innerHTML += STAGE_ORDER.map(k => `<option value="${k}">${esc(L[k])}</option>`).join("");
 const heads = [...document.querySelectorAll("#prs th[data-k]")];
-let sortKey = "ageDays", sortDir = -1;
+let sortKey = "ageSort", sortDir = -1;
 function render() {
   const raw = $("q").value.trim().toLowerCase();
   const numOnly = raw.startsWith("#");

@@ -523,9 +523,14 @@ def _page_js(names):
     return "\n".join(src)
 
 
-LAYOUT_FNS = ("esc", "dur", "STAGE_CLASS", "STATUS", "person", "prLink", "CHECKS", "checksCell", "stageCell", "revLabel",
+LAYOUT_FNS = ("esc", "GEN", "since", "dur", "STAGE_CLASS", "STATUS", "person", "prLink", "CHECKS", "checksCell", "stageCell", "revLabel",
               "reviewerCell", "prCells", "truncCell", "ago", "reviewStatus", "requestText", "theirReviewCell",
               "personHead", "NUM_HEAD")
+
+
+def js_prefix(gen="2026-12-10T00:00:00Z"):
+    """What the page's functions read from DATA: the stage labels and the generation time."""
+    return f"const DATA = {json.dumps({'generatedAtIso': gen})};\nconst L = {json.dumps(g.STAGES)};\n"
 
 
 def layout(items):
@@ -533,7 +538,7 @@ def layout(items):
 
     Returns, per item, this reviewer's review pill (class, text, tooltip), the
     Other reviewers cell, the shared cells, and the per-reviewer header for that login."""
-    js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(LAYOUT_FNS) + """
+    js = js_prefix() + _page_js(LAYOUT_FNS) + """
 const items = JSON.parse(process.argv[1]);
 console.log(JSON.stringify(items.map(([r, p, login]) => {
   const pill = theirReviewCell(r).match(/<span class="pill (\\w+)" title="([^"]*)">([^<]*)<\\/span>/);
@@ -706,47 +711,258 @@ class RoundSixTest(unittest.TestCase):
             self.assertEqual(o["head"], [h or f"{login}'s review" for h in base])
         self.assertEqual(layout([(items[0][0], items[0][1], "<b>x</b>")])[0]["head"][5], "&lt;b&gt;x&lt;/b&gt;'s review")
 
-class DurationTest(unittest.TestCase):
-    """One formatter for every duration: whole hours under a day, then whole days (Math.floor)."""
-    DECIMAL = re.compile(r"\d\.\d+\s*[dh]\b")
+GEN_ISO = "2026-12-10T00:00:00Z"
+# The fetch time keeps its microseconds; generatedAtIso (and every exact value) uses the whole second.
+FIXTURE_NOW = datetime(2026, 12, 10, 0, 0, 0, 654321, tzinfo=timezone.utc)
+# Nearby inputs: (event timestamp, what the page prints) as of GEN_ISO.
+NEARBY = [
+    ("2026-12-10T00:00:00Z", "<1h"),       # exactly 0 seconds
+    ("2026-12-09T23:00:01Z", "<1h"),       # 59 min 59 s
+    ("2026-12-09T23:00:00Z", "1h"),        # exactly 1 hour
+    ("2026-12-09T00:01:00Z", "23h"),       # 23 h 59 min
+    ("2026-12-09T00:00:00Z", "1d"),        # exactly 24 hours
+    ("2026-12-08T00:01:00Z", "1d"),        # 47 h 59 min
+    ("2026-12-09T22:59:59.999Z", "1h"),    # fractional seconds, 1 h 0 min 0.001 s
+    ("2026-12-09T23:00:00.001Z", "<1h"),   # fractional seconds, 59 min 59.999 s
+    (None, "-"),                           # null timestamp
+    ("2026-12-10T00:05:00Z", "<1h"),       # 5 minutes after the generation time
+    ("2026-12-09T22:34:48Z", "1h"),        # 1.42 hours
+    ("2026-12-09T01:10:48Z", "22h"),       # 22.82 hours
+    ("2026-12-08T00:43:12Z", "1d"),        # 1.97 days
+]
 
-    def run_js(self, body):
-        js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(LAYOUT_FNS) + "\n" + body
+
+def fixture_nodes():
+    """PRs whose rounded day values print a different hour or day than the exact time."""
+    ev = lambda login, at: (user(login), at)
+    return [
+        node(number=1, created="2026-12-09T22:34:48Z", committed="2026-12-09T22:34:48Z",
+             requested=[user("fp1")], events=[ev("fp1", "2026-12-09T22:40:00.250Z")]),
+        node(number=2, created="2026-12-08T00:43:12Z", committed="2026-12-09T22:51:00Z",
+             requested=[user("fp1"), user("mt1")], reviews=[review(user("mt1"), "COMMENTED", "2026-12-09T00:00:01Z")],
+             events=[ev("fp1", "2026-12-09T01:10:48Z"), ev("mt1", "2026-12-09T12:00:00Z")]),
+        node(number=3, created="2026-11-01T00:00:00Z", committed="2026-11-02T00:00:00Z",
+             requested=[user("mt1")],
+             reviews=[review(user("fp1"), "APPROVED", "2026-12-10T00:05:00Z"),
+                      review(user("fp2"), "DISMISSED", "2026-12-08T00:01:00Z")]),
+        node(number=4, draft=True, created="2026-12-09T00:00:00Z", committed="2026-12-09T00:00:00Z",
+             requested=[user("fp2")], events=[ev("fp2", "2026-12-09T00:00:00Z")]),
+    ]
+
+
+def fixture_data():
+    prs = [g.shape(n, FP, MT, FIXTURE_NOW) for n in fixture_nodes()]
+    return {"summary": g.summarize(prs, FIXTURE_NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
+
+
+ADDED = {"reviewer": {"statusAt", "waitSeconds"}, "row": {"statusAt", "waitSeconds"},
+         "person": {"oldestWaitSeconds", "medianWaitSeconds"},
+         "summary": {"medianAgeSeconds", "medianIdleHumanSeconds"}, "oldest": {"ageSeconds"}}
+
+
+def strip_added(d):
+    """fixture_data() minus the fields this change added, to compare with 51eaadb's output."""
+    d = json.loads(json.dumps(d))
+    for k in ADDED["summary"]:
+        d["summary"].pop(k)
+    for k in ADDED["oldest"]:
+        d["summary"]["oldest"].pop(k)
+    for u in d["people"]:
+        for k in ADDED["person"]:
+            u.pop(k)
+        for r in u["prs"]:
+            for k in ADDED["row"]:
+                r.pop(k)
+    for p in d["prs"]:
+        for r in p["reviewers"]:
+            for k in ADDED["reviewer"]:
+                r.pop(k)
+    return d
+
+
+class ExactFieldsTest(unittest.TestCase):
+    """Exact fields beside the rounded ones; the rounded ones stay as they were."""
+
+    def test_existing_fields_unchanged(self):
+        # Golden: 51eaadb's generator on the same fixture (tests/fixtures/exact_hours_51eaadb.json).
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "exact_hours_51eaadb.json")) as f:
+            golden = json.load(f)
+        data = fixture_data()
+        self.assertEqual(strip_added(data), golden)
+        # And nothing else was added.
+        self.assertEqual(set(data["summary"]) - set(golden["summary"]), ADDED["summary"])
+        self.assertEqual(set(data["people"][0]) - set(golden["people"][0]), ADDED["person"])
+        self.assertEqual(set(data["prs"][0]["reviewers"][0]) - set(golden["prs"][0]["reviewers"][0]), ADDED["reviewer"])
+
+    def test_exact_values(self):
+        d = fixture_data()
+        s = d["summary"]
+        ages = sorted([1.42 * 3600, 47.28 * 3600, 39 * 86400, 24 * 3600])
+        self.assertAlmostEqual(s["medianAgeSeconds"], (ages[1] + ages[2]) / 2, places=3)
+        self.assertEqual(s["oldest"]["number"], 3)
+        self.assertEqual(s["oldest"]["ageSeconds"], 39 * 86400.0)
+        # PR 3's latest activity is an approval 5 minutes after the generation time: -300 seconds.
+        idle = sorted([1.42 * 3600, 1.15 * 3600, -300.0, 24 * 3600])
+        self.assertAlmostEqual(s["medianIdleHumanSeconds"], (idle[1] + idle[2]) / 2, places=3)
+        r = {(p["number"], x["login"]): x for p in d["prs"] for x in p["reviewers"]}
+        self.assertEqual(r[(1, "fp1")]["waitSeconds"], 4799.75)  # fractional request time
+        self.assertEqual(r[(2, "mt1")]["statusAt"], "2026-12-09T00:00:01Z")
+        self.assertEqual(r[(3, "fp1")]["statusAt"], "2026-12-10T00:05:00Z")
+        self.assertEqual(r[(3, "fp2")]["statusAt"], "2026-12-08T00:01:00Z")  # dismissed: submitted time
+        self.assertIsNone(r[(3, "mt1")]["waitSeconds"])
+        self.assertIsNone(r[(3, "mt1")]["statusAt"])
+        fp1 = next(u for u in d["people"] if u["login"] == "fp1")
+        self.assertEqual(fp1["oldestWaitSeconds"], 82152.0)  # 22.82 hours
+        self.assertEqual(fp1["medianWaitSeconds"], (4799.75 + 82152.0) / 2)
+        fp2 = next(u for u in d["people"] if u["login"] == "fp2")  # only a draft: no wait statistics
+        self.assertEqual((fp2["oldestWaitSeconds"], fp2["medianWaitSeconds"]), (None, None))
+
+    def test_exact_median_straddling_a_day(self):
+        # Two waits, 23 h 30 min and 24 h 10 min: the exact median is 23 h 50 min (rounded fields say 1.0 day).
+        prs = [g.shape(node(number=n, requested=[user("fp1")], events=[(user("fp1"), at)]), FP, MT, NOW)
+               for n, at in ((1, "2026-12-09T00:30:00Z"), (2, "2026-12-08T23:50:00Z"))]
+        u = g.people(prs, sorted(FP), sorted(MT))[0]
+        self.assertEqual((u["medianWait"], u["oldestWait"]), (1.0, 1.0))
+        self.assertEqual(u["medianWaitSeconds"], 85800.0)
+        self.assertEqual(u["oldestWaitSeconds"], 87000.0)
+
+
+class DurationTest(unittest.TestCase):
+    """Every duration: exact time from the event to generatedAtIso, whole hours under a day, then whole days."""
+    DECIMAL = re.compile(r"\d\.\d+\s*[dh]\b|NaN")
+
+    def run_js(self, body, names=LAYOUT_FNS, gen=GEN_ISO, pre=""):
+        js = js_prefix(gen) + pre + _page_js(names) + "\n" + body
         return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
-    def test_formatter(self):
-        got = self.run_js("console.log(JSON.stringify([0.01, 0.2, 0.999, 1.0, 1.9, 120.4, null, 0].map(dur)));")
-        self.assertEqual(got, ["<1h", "4h", "23h", "1d", "1d", "120d", "-", "<1h"])
+    def test_nearby_inputs(self):
+        got = self.run_js(f"console.log(JSON.stringify({json.dumps([t for t, _ in NEARBY])}.map(t => dur(since(t)))));")
+        self.assertEqual(got, [want for _, want in NEARBY])
+        # The generation time, not the browser clock: a page generated a day later prints a day more.
+        got = self.run_js('console.log(JSON.stringify(dur(since("2026-12-09T00:00:00Z"))));', gen="2026-12-11T00:00:00Z")
+        self.assertEqual(got, "2d")
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
-    def test_no_decimal_duration_rendered(self):
-        # A row with fractional ages, a review 1.1 days old and a request 0.3 days old.
-        p = g.shape(node(requested=[user("fp1")], reviews=[review(user("fp1"), "COMMENTED", "2026-12-08T21:36:00Z")],
-                         events=[(user("fp1"), "2026-12-09T16:48:00Z")], created="2026-12-08T12:00:00Z",
-                         committed="2026-12-08T12:00:00Z"), FP, MT, NOW)
-        row = g.people([p], sorted(FP), sorted(MT))[0]["prs"][0]
-        self.assertTrue(row["statusDays"] % 1 and row["waitDays"] % 1)  # the data is fractional
-        got = self.run_js(f"""const p = {json.dumps(p)}, r = {json.dumps(row)};
-const c = prCells(p);
-console.log(JSON.stringify({{row: Object.values(c).join("") + theirReviewCell(r), cards: [dur(56.2), dur(0.4), dur(21.7)],
-  summary: [dur(118.9), dur(0.6), dur(null)]}}));""")
-        text = got["row"] + " ".join(got["cards"] + got["summary"])
-        self.assertIsNone(self.DECIMAL.search(text), text)
-        self.assertIn("Commented 1d ago", got["row"])
-        self.assertIn("re-requested 7h ago", got["row"])
-        self.assertEqual(got["cards"], ["56d", "9h", "21d"])
-        self.assertEqual(got["summary"], ["118d", "14h", "-"])
+    def test_table_cells_and_tooltips(self):
+        d = fixture_data()
+        prs = {p["number"]: p for p in d["prs"]}
+        rows = {(u["login"], r["number"]): r for u in d["people"] for r in u["prs"]}
+        items = [(rows[("fp1", 1)], prs[1], "fp1"), (rows[("fp1", 2)], prs[2], "fp1"), (rows[("mt1", 2)], prs[2], "mt1"),
+                 (rows[("fp1", 3)], prs[3], "fp1"), (rows[("fp2", 3)], prs[3], "fp2"), (rows[("mt1", 3)], prs[3], "mt1"),
+                 (rows[("fp2", 4)], prs[4], "fp2")]
+        got = layout(items)
+        cells = [(o["shared"]["age"], o["shared"]["idle"]) for o in got]
+        td = lambda x: f'<td class="num">{x}</td>'
+        self.assertEqual(cells[0], (td("1h"), td("1h")))      # opened 1.42 h ago (rounded data: "2h")
+        self.assertEqual(cells[1], (td("1d"), td("1h")))      # 1.97 days ("2d"); idle 1.15 h ("<1h")
+        self.assertEqual(cells[3], (td("39d"), td("<1h")))  # idle: an approval 5 minutes after the generation time
+        self.assertEqual(cells[6], (td("1d"), td("1d")))      # exactly 24 hours
+        tips = [o["tip"] for o in got]
+        self.assertEqual(tips[0], "Not reviewed yet \u00b7 requested 1h ago \u00b7 assigned manually")  # fractional seconds
+        self.assertEqual(tips[1], "Not reviewed yet \u00b7 requested 22h ago \u00b7 assigned manually")  # 22.82 h ("1d")
+        self.assertEqual(tips[2], "Commented 23h ago \u00b7 re-requested 12h ago \u00b7 assigned manually")  # 23 h 59 min 59 s
+        self.assertEqual(tips[3], "Approved &lt;1h ago \u00b7 assigned manually")  # 5 minutes after the generation time
+        self.assertEqual(tips[4], "Review dismissed (submitted 1d ago) \u00b7 not requested now \u00b7 assigned manually")  # 47 h 59 min
+        self.assertEqual(tips[5], "Not reviewed yet \u00b7 requested, date unknown \u00b7 assigned manually")  # null
+        for o in got:
+            self.assertIsNone(self.DECIMAL.search(json.dumps(o)), o)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_cards_and_person_summary(self):
+        d = fixture_data()
+        names = LAYOUT_FNS + ("REVIEW_COL", "personHtml", "cards")
+        pre = f"""const S = {json.dumps(d["summary"])};
+const prByNum = Object.fromEntries({json.dumps(d["prs"])}.map(p => [p.number, p]));
+DATA.repo = "o/r";
+"""
+        got = self.run_js(f"""const people = {json.dumps(d["people"])};
+console.log(JSON.stringify({{cards: cards.map(c => c[0]),
+  people: people.map(u => [u.login, ...[...personHtml(u).matchAll(/<b>([^<]*)<\\/b><span class="lbl">(oldest|median) wait/g)].map(m => m[1])])}}));""",
+                          names=names, pre=pre)
+        # median age: (24 h + 47.28 h) / 2 = 35.64 h; oldest 39 days; median idle (1.15 h + 1.42 h) / 2 = 1.29 h.
+        self.assertEqual([got["cards"][1], got["cards"][2], got["cards"][9]],
+                         ["1d", '<a href="https://x/3">39d</a>', "1h"])
+        # fp1: waits 1.33 h and 22.82 h, oldest 22h, median 12.08 h. mt1: one wait (re-request, 12 h).
+        self.assertEqual(got["people"], [["fp1", "22h", "12h"], ["fp2", "-", "-"], ["mt1", "12h", "12h"]])
+        self.assertIsNone(self.DECIMAL.search(json.dumps(got)))
+        # Median of two waits straddling 24 hours (23 h 30 min, 24 h 10 min): exact median 23 h 50 min.
+        prs = [g.shape(node(number=n, requested=[user("fp1")], events=[(user("fp1"), at)]), FP, MT, NOW)
+               for n, at in ((1, "2026-12-09T00:30:00Z"), (2, "2026-12-08T23:50:00Z"))]
+        u = g.people(prs, sorted(FP), sorted(MT))[0]
+        got = self.run_js(f"console.log(JSON.stringify([dur({json.dumps(u['oldestWaitSeconds'])}), dur({json.dumps(u['medianWaitSeconds'])})]));")
+        self.assertEqual(got, ["1d", "23h"])
 
     def test_every_duration_goes_through_the_formatter(self):
         with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
             page = f.read()
-        for expr in ("dur(S.medianAge)", "dur(S.oldest.ageDays)", "dur(S.medianIdleHuman)", "dur(u.oldestWait)",
-                     "dur(u.medianWait)", "dur(p.ageDays)", "dur(p.idleDays)", "${dur(x)} ago", "${dur(r.statusDays)} ago"):
+        for expr in ("dur(S.medianAgeSeconds)", "dur(S.oldest.ageSeconds)", "dur(S.medianIdleHumanSeconds)",
+                     "dur(u.oldestWaitSeconds)", "dur(u.medianWaitSeconds)", "dur(since(p.createdAt))",
+                     "dur(since(p.lastHumanActivityAt))", "${dur(x)} ago", "${dur(since(r.statusAt))} ago",
+                     "ago(since(r.statusAt))", "ago(since(r.requestedAt))", "const GEN = Date.parse(DATA.generatedAtIso);"):
             self.assertIn(expr, page)
+        # No duration is printed from a rounded ...Days field any more.
+        self.assertNotRegex(page, r"dur\([^)]*Days|dur\(S\.medianAge\)|dur\(u\.(oldest|median)Wait\)|ago\(r\.\w+Days\)")
         self.assertNotRegex(page, r"\bd1\(|\bdd\(|toFixed")
-        self.assertIn('<button type="button">Age</button>', page)
+        # Sorting reads the same exact seconds the cells print.
+        self.assertIn('let sortKey = "ageSort"', page)
+        self.assertIn('data-k="ageSort"><button type="button">Age</button>', page)
+        self.assertIn("p.ageSort = since(p.createdAt);", page)
+        self.assertIn("p.idleSort = since(p.lastHumanActivityAt) ?? -Infinity;", page)
         self.assertIn('<button type="button">Idle</button>', page)
+        self.assertNotRegex(page, r"sortKey = \"\w*Days\"|data-k=\"\w*Days\"|Sort = p\.\w*Days")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_sort_follows_printed_values(self):
+        # Pairs in the same 0.1-day step that print different values. In each pair the lower PR number is the
+        # one a rounded sort (tie, then PR number) puts first: #1 22.5 h above #2 21.5 h (both 0.9 d) is wrong
+        # youngest first; #3 167 h ("6d") above #4 169 h ("7d"), both 7.0 d, is wrong oldest first.
+        hours = {1: 22.5, 2: 21.5, 3: 167, 4: 169, 5: 400}
+        iso = lambda h: datetime.fromtimestamp(NOW.timestamp() - h * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        prs = [g.shape(node(number=n, created=iso(h), committed=iso(h)), FP, MT, NOW) for n, h in hours.items()]
+        self.assertEqual([p["ageDays"] for p in prs[:4]], [0.9, 0.9, 7.0, 7.0])
+        self.assertEqual([p["idleDays"] for p in prs[:4]], [0.9, 0.9, 7.0, 7.0])
+        data = {"repo": "o/r", "poolsMissing": False, "generatedAt": "2026-12-10 00:00 UTC",
+                "generatedAtIso": "2026-12-10T00:00:00Z", "stageLabels": g.STAGES,
+                "summary": g.summarize(prs, NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
+        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
+            template = f.read()
+        heads = re.findall(r'<th( class="num")? data-k="(\w+)"><button type="button">([^<]+)</button>', template)
+        page = g.render(template, data)
+        script = page[page.index("<script>") + len("<script>"):page.rindex("</script>")]
+        # A fake DOM with just what the page script touches; header clicks call the page's own handlers.
+        js = """globalThis.FAKE = (() => {
+  const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}});
+  const els = {}, tbody = el();
+  const heads = JSON.parse(process.argv[1]).map(([num, k, label]) => { const h = {label, dataset: {k},
+    classList: {contains: c => c === "num" && !!num}, setAttribute() {}, removeAttribute() {}};
+    h.querySelector = () => ({addEventListener: (e, f) => { h.click = f; }}); return h; });
+  globalThis.document = {getElementById: id => els[id] ??= el(), querySelectorAll: () => heads, querySelector: () => tbody};
+  return {heads, tbody};
+})();
+""" + script + """
+{
+  const rows = () => FAKE.tbody.innerHTML.split("<tr>").slice(1).map(r =>
+    [+r.match(/>#(\\d+)</)[1], ...[...r.matchAll(/<td class="num">([^<]*)<\\/td>/g)].map(m => m[1])]);
+  const click = label => FAKE.heads.find(h => h.label === label).click();
+  const out = {initial: rows()};
+  click("Age"); out.ageAsc = rows(); click("Age"); out.ageDesc = rows();
+  click("Idle"); out.idleDesc = rows(); click("Idle"); out.idleAsc = rows();
+  console.log(JSON.stringify(out));
+  process.exit(0);  // the page's freshness setInterval would keep node running
+}"""
+        got = json.loads(subprocess.run(["node", "-e", js, json.dumps(heads)], capture_output=True, text=True,
+                                        check=True).stdout)
+        oldest_first = [5, 4, 3, 1, 2]
+        self.assertEqual([r[0] for r in got["initial"]], oldest_first)  # default view: Age, oldest first
+        self.assertEqual([r[0] for r in got["ageDesc"]], oldest_first)
+        self.assertEqual([r[0] for r in got["idleDesc"]], oldest_first)
+        self.assertEqual([r[0] for r in got["ageAsc"]], oldest_first[::-1])
+        self.assertEqual([r[0] for r in got["idleAsc"]], oldest_first[::-1])
+        self.assertEqual(got["ageAsc"][:2], [[2, "21h", "21h"], [1, "22h", "22h"]])
+        self.assertEqual(got["ageDesc"][1:3], [[4, "7d", "7d"], [3, "6d", "6d"]])
+        # The oldest card picks by the exact open time too: #4 (169 h), not #3 (167 h), though both round to 7.0 days.
+        self.assertEqual(g.summarize(prs[:4], NOW)["oldest"]["number"], 4)
 
 
 class RenderTest(unittest.TestCase):
@@ -773,7 +989,7 @@ class RenderTest(unittest.TestCase):
                       "Not reviewed yet", "What do these columns mean?", "assigned manually", "not after their latest review",
                       "unsuccessful checks", ", re-requested", "not requested now", "requested, date unknown",
                       "&lt;login&gt;'s review", "<dt>Durations</dt>", "<dt>Other reviewers</dt>",
-                      '<dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is shown in whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>',
+                      '<dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is the exact time since the event as of the page\'s generation time (the "Generated" line), cut down to whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>',
                       "plus their own review and the other reviewers. Hover the review pill for dates.",
                       "over awaiting, requested-now, non-draft PRs with a known date.",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action",
