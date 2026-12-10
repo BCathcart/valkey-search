@@ -6,6 +6,13 @@
 <meta name="color-scheme" content="light dark">
 <title>valkey-search PR dashboards</title>
 <link rel="stylesheet" href="./assets/shared.css">
+<script>
+// Old links: /valkey-search/ used to be the reviewers page. A fragment naming one of its element ids that this
+// page does not have goes to the reviewers page with the same fragment. Exact match against this fixed list only.
+const OLD_REVIEWER_IDS = ["count", "fChecks", "fDraft", "fStage", "idle", "idleNote", "people", "poolsNote", "prs", "q", "stageNote", "stages"];
+if (OLD_REVIEWER_IDS.includes((globalThis.location?.hash || "").slice(1)))
+  location.replace("reviewers/" + (location.protocol === "file:" ? "index.html" : "") + location.hash);
+</script>
 </head>
 <body>
 <nav class="site" id="nav" aria-label="Dashboards"></nav>
@@ -17,7 +24,7 @@
 
 <h2>Open PRs now</h2>
 <div class="cards" id="cards"></div>
-<p class="sub" style="margin:8px 0 0;font-size:12px">Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI).</p>
+<p class="sub" style="margin:8px 0 0;font-size:12px">Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). The reviewers page has these cards and more.</p>
 
 <footer id="foot"></footer>
 
@@ -31,12 +38,14 @@ siteNav("Home");
 freshLine(`Dashboards of the open pull requests in <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>.`);
 // One card per dashboard: what the page answers. Backports carries no number yet.
 const LINKS = [
-  ["reviewers/", "Reviewers", "Who has which PRs waiting on their review, for how long, and every open PR in one table."],
-  ["authors/", "Authors", "How the review of each author's open PRs is going: not reviewed yet, changes requested, approved, failing CI or conflicted."],
+  ["reviewers/", "Reviewers", "Each human reviewer's queue: every PR they are on, how many await them (not approved by them), how long the requested ones have waited, and every open PR in one table with its stage."],
+  ["authors/", "Authors", "Each author's open PRs: Drafts, No human review (non-draft), Changes requested, Approved by maintainer, Failing / conflicted."],
   ["backports/", "Backports", "Backport progress for each release branch."],
 ];
 $("links").innerHTML = LINKS.map(([path, name, what]) => `<a href="${href(path)}"><b>${name}</b><span>${what}</span></a>`).join("");
-drawCards();
+// Five headline cards; the rest are on the reviewers page. Indexes into the shared cards: open PRs, median age,
+// no human review, failing CI, merge conflicts.
+drawCards([0, 1, 3, 4, 5]);
 $("foot").innerHTML = `Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>.`;
 </script>
 </body>

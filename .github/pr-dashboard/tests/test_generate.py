@@ -1,6 +1,7 @@
 """Stdlib tests for generate.py: python3 -m unittest discover -s .github/pr-dashboard/tests"""
 
 import functools
+import hashlib
 import io
 import json
 import os
@@ -591,7 +592,9 @@ def page_script(template, data, root="../"):
     """A rendered page's scripts in load order, with the shared script it loads put inline."""
     page = g.render(read_src(template), data)
     blocks = re.findall(r'<script(?: src="([^"]+)")?>(.*?)</script>', page, re.S)
-    assert [src for src, _ in blocks] == ["", root + "assets/shared.js", ""], blocks
+    # Every page: its DATA block, the shared script, its own code; the main page has its old-link redirect first.
+    want = ([""] if template == "main.html" else []) + ["", root + "assets/shared.js", ""]
+    assert [src for src, _ in blocks] == want, blocks
     return "\n".join(read_src(os.path.basename(src)) if src else body for src, body in blocks)
 
 
@@ -951,7 +954,7 @@ class DurationTest(unittest.TestCase):
     @needs_node
     def test_cards_and_person_summary(self):
         d = fixture_data()
-        names = LAYOUT_FNS + ("REVIEW_COL", "personHtml", "cards")
+        names = LAYOUT_FNS + ("nPRs", "REVIEW_COL", "personHtml", "cards")
         pre = f"""const S = {json.dumps(d["summary"])};
 const prByNum = Object.fromEntries({json.dumps(d["prs"])}.map(p => [p.number, p]));
 DATA.repo = "o/r";
@@ -1136,10 +1139,16 @@ class SiteTest(unittest.TestCase):
         self.assertEqual([(h, n) for h, n, _ in links], [("./reviewers/", "Reviewers"), ("./authors/", "Authors"),
                                                          ("./backports/", "Backports")])
         self.assertNotRegex(links[2][2], r"\d")  # Backports carries no number yet
-        # The same cards row as the reviewers page.
+        # Five of the reviewers page's cards, each with the same number and words there.
         rev = run_page("reviewers.html", site_data(), 'console.log(JSON.stringify(FAKE.els.cards.innerHTML));')
-        self.assertEqual(got["cards"], rev)
-        self.assertEqual(got["cards"].count('class="card"'), 10)
+        card = re.compile(r'<div class="card" role="group" aria-label="[^"]*"><div class="v">(.*?)</div><div class="k">([^<]*)</div></div>')
+        main_cards, rev_cards = card.findall(got["cards"]), card.findall(rev)
+        self.assertEqual((len(main_cards), len(rev_cards)), (5, 10))
+        self.assertEqual(main_cards, [rev_cards[i] for i in (0, 1, 3, 4, 5)])
+        s = data["summary"]
+        self.assertEqual([v for v, _ in main_cards], [str(s["open"]), "1d", str(s["noHumanReview"]), str(s["failing"]),
+                                                      str(s["conflicts"])])
+        self.assertEqual([k.split(" ")[0] for _, k in main_cards], ["open", "median", "no", "failing", "merge"])
         self.assertIn("Generated 2026-12-10 00:00 UTC", got["sub"])
         self.assertIn('<a href="./data.json">data.json</a>', got["foot"])
 
@@ -1260,6 +1269,30 @@ console.log(JSON.stringify(out));"""
         self.assertNotIn("<a href", rows[4].split("<table")[0].split("</summary>")[1])
         self.assertIn("by valkeyrie-ops:", rows[4])
 
+    @needs_node
+    def test_authors_page_hostile_login_singular_and_case(self):
+        ns = author_nodes()
+        ns[4]["author"] = user('<img src=x onerror=alert(1)>"Ev')
+        prs = [g.shape(n, FP, MT, NOW) for n in ns]
+        d = author_data()
+        d.update({"summary": g.summarize(prs, NOW), "prs": prs, "authors": g.authors(prs, NOW)})
+        data = {k: d[k] for k in g.SITE_PAGES[2][2]}
+        body = r"""
+const who = () => [...FAKE.els.authorRows.innerHTML.matchAll(/<div class="who">([^<]*)<\/div>/g)].map(m => m[1]);
+const out = {html: FAKE.els.authorRows.innerHTML};
+FAKE.els.q.value = "dave"; drawAuthors(); out.lower = who(); FAKE.els.q.value = "DAVE"; drawAuthors(); out.upper = who();
+FAKE.els.q.value = "aLiCe"; drawAuthors(); out.mixed = who();
+console.log(JSON.stringify(out));"""
+        got = run_page("authors.html", data, body)
+        self.assertNotIn("<img", got["html"])
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;&quot;Ev", got["html"])
+        # The login filter ignores letter case both ways.
+        self.assertEqual((got["lower"], got["upper"], got["mixed"]), (["Dave"], ["Dave"], ["alice"]))
+        # One PR reads "1 open PR by", more read "N open PRs by".
+        self.assertIn("1 open PR by", got["html"])
+        self.assertIn("3 open PRs by", got["html"])
+        self.assertNotIn("1 open PRs", got["html"])
+
     def test_authors_page_labels(self):
         src = read_src("authors.html")
         for label in ("<dt>Open PRs</dt>", "<dt>Drafts</dt>", "<dt>No human review (non-draft)</dt>",
@@ -1271,6 +1304,83 @@ console.log(JSON.stringify(out));"""
             self.assertIn(label, src)
         self.assertNotIn("${c.author}", src)
         self.assertNotIn('<td class="', src)  # every cell comes from the shared helpers
+
+OLD_ROOT_IDS = ("ago", "cards", "count", "fChecks", "fDraft", "fStage", "foot", "idle", "idleNote", "people", "poolsNote",
+                "prs", "q", "stageNote", "stages", "stale", "sub")  # every id on the reviewers page at 158b7d0, then at /
+
+# The main page's card sentence for the authors page: exactly that page's column headings.
+AUTHORS_CARD_TERMS = ("Drafts", "No human review (non-draft)", "Changes requested", "Approved by maintainer",
+                      "Failing / conflicted")
+
+
+class SiteFixesTest(unittest.TestCase):
+    """The must-fix items from the reviews of c1be4a1."""
+
+    def test_main_page_card_words(self):
+        src = read_src("main.html")
+        for old in ("not reviewed yet", "waiting on their review", "changes requested, approved"):
+            self.assertNotIn(old, src)
+        authors = re.search(r'\["authors/", "Authors", "([^"]*)"\]', src).group(1)
+        heads = re.findall(r'<button type="button">([^<]+)</button>', read_src("authors.html"))
+        for label in AUTHORS_CARD_TERMS:
+            self.assertIn(label, authors)
+            self.assertIn(label, heads)  # the authors page's own column headings
+        reviewers = re.search(r'\["reviewers/", "Reviewers", "([^"]*)"\]', src).group(1)
+        self.assertIn("every PR they are on, how many await them (not approved by them)", reviewers)
+
+    def test_authors_legend_says_bots_are_left_out(self):
+        src = read_src("authors.html")
+        self.assertIn("<dt>Reviewers</dt><dd>Every human reviewer of the PR", src)
+        self.assertIn("bot and AI reviewers are left out", src)
+
+    @needs_node
+    def test_old_root_fragments_go_to_the_reviewers_page(self):
+        src = read_src("main.html")
+        listed = json.loads(re.search(r"const OLD_REVIEWER_IDS = (\[.*?\]);", src).group(1))
+        main_ids = set(re.findall(r'id="(\w+)"', src)) | {"ago"}  # "ago" is written into #sub by freshLine
+        self.assertEqual(listed, sorted(set(OLD_ROOT_IDS) - main_ids, key=str.lower))
+        data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
+        for proto, frag, want in (("https:", "#prs", "reviewers/#prs"), ("file:", "#people", "reviewers/index.html#people"),
+                                  ("https:", "#fStage", "reviewers/#fStage"), ("https:", "#cards", None),
+                                  ("https:", "#ago", None), ("https:", "", None), ("https:", "#prs2", None),
+                                  ("https:", "#PRS", None), ("https:", '#prs"><script>', None)):
+            pre = (f'globalThis.location = {{protocol: "{proto}", hash: {json.dumps(frag)}, '
+                   f'replace(u) {{ globalThis.WENT = u; }}}};\n')
+            got = run_page("main.html", data, "console.log(JSON.stringify(globalThis.WENT ?? null));", root="./", pre=pre)
+            self.assertEqual(got, want, frag)
+
+    def test_asset_urls_carry_a_content_version(self):
+        with tempfile.TemporaryDirectory() as here, tempfile.TemporaryDirectory() as out:
+            for name in [t for t, _, _ in g.SITE_PAGES] + list(g.ASSETS):
+                shutil.copyfile(os.path.join(g.HERE, name), os.path.join(here, name))
+            versions = []
+            for extra in ("", "\n/* changed */\n"):
+                with open(os.path.join(here, "shared.js"), "a", encoding="utf-8") as f:
+                    f.write(extra)
+                with mock.patch.object(g, "HERE", here):
+                    g.write_site(out, site_data())
+                v = {}
+                for name in g.ASSETS:
+                    with open(os.path.join(out, "assets", name), "rb") as f:
+                        v[name] = hashlib.sha256(f.read()).hexdigest()[:10]
+                for _, path, _ in g.SITE_PAGES:
+                    with open(os.path.join(out, path), encoding="utf-8") as f:
+                        page = f.read()
+                    for name in g.ASSETS:
+                        refs = re.findall(rf'assets/{re.escape(name)}(\?v=\w+)?"', page)
+                        self.assertEqual(refs, [f"?v={v[name]}"], (path, name))  # the current version, once
+                versions.append(v)
+            self.assertNotEqual(versions[0]["shared.js"], versions[1]["shared.js"])
+            self.assertEqual(versions[0]["shared.css"], versions[1]["shared.css"])
+
+    def test_version_needs_exactly_one_reference(self):
+        with self.assertRaises(RuntimeError):
+            g.version_assets('<script src="assets/shared.js"></script>', {"shared.css": "x"})
+        # A PR title naming the asset cannot add a reference: versioning runs on the template, before the data.
+        page = g.render(g.version_assets(read_src("main.html"), g.asset_versions()),
+                        {"repo": 'assets/shared.js"', "summary": {}})
+        self.assertEqual(page.count("assets/shared.js?v="), 1)
+
 
 class NeedsNodeTest(unittest.TestCase):
     """needs_node: run with node; without it, fail on GitHub Actions and skip elsewhere."""

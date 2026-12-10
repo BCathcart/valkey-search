@@ -16,6 +16,8 @@ const L = DATA.stageLabels;
 const prByNum = Object.fromEntries((DATA.prs || []).map(p => [p.number, p]));
 // A person's login: a link to their GitHub profile for a user, plain text for a bot or a deleted account.
 const person = (l, kind) => kind === "user" ? `<a href="https://github.com/${encodeURIComponent(l)}">${esc(l)}</a>` : esc(l);
+// "1 PR" / "N PRs".
+const nPRs = n => `${n} ${n === 1 ? "PR" : "PRs"}`;
 const prLink = p => `<a href="${esc(p.url)}">#${p.number}</a>`;
 
 const CHECKS = {
@@ -90,8 +92,9 @@ const cards = [
   [S.stages.approved, "approved by maintainer"],
   [dur(S.medianIdleHumanSeconds), "median idle (human)"],
 ];
-function drawCards() {
-  $("cards").innerHTML = cards.map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
+// pick: the indexes of the cards to show (default all).
+function drawCards(pick = cards.map((_, i) => i)) {
+  $("cards").innerHTML = pick.map(i => cards[i]).map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
 }
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a

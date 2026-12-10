@@ -95,7 +95,7 @@ $("idle").innerHTML = `<div class="stack" role="img" aria-label="${IDLE.map(([k,
   + IDLE.map(([k, l, c]) => `<div class="bar" role="group" aria-label="${l}: ${R[k]}"><div><span class="sw" style="background:var(--${c})"></span>${l}</div>
     <div class="track"><div class="fill" style="width:${100 * R[k] / Math.max(1, S.open)}%;background:var(--${c})"></div></div><div class="n">${R[k]}</div></div>`).join("")
   + `<div class="bar total"><div>Total</div><div></div><div class="n">${rangeSum}</div></div>`;
-$("idleNote").textContent = `Each open PR is in exactly one range, so the ranges add up to the ${S.open} open PRs. `
+$("idleNote").textContent = `Each open PR is in exactly one range, so the ranges add up to the ${nPRs(S.open).replace(/ /, " open ")}. `
   + `More than 14 days: ${S.idleHuman[">14d"]}. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.`;
 
 // Reviewer queues.
@@ -144,7 +144,7 @@ function personHtml(u) {
       ${stat("failing / conflicted", u.unhealthy, u.unhealthy ? "bad" : "")}
     </summary><div class="inner">
       <p><a href="https://github.com/${esc(DATA.repo)}/pulls?q=${encodeURIComponent("is:open is:pr review-requested:" + u.login)}">Open ${esc(u.login)}'s review requests on GitHub</a>
-        (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${u.total} PRs on their queue</p>
+        (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${nPRs(u.total)} on their queue</p>
       <div class="wrap"><table class="ptable" aria-label="${esc(u.login)}'s PRs"><thead><tr>${personHead(u.login).map((h, i) => `<th${NUM_HEAD.has(h) ? ' class="num"' : i === REVIEW_COL ? ' class="wrap-head"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
     </div></details>`;
 }
@@ -188,7 +188,7 @@ sortable(heads, sortState, render);
 ["q", "fStage", "fChecks", "fDraft"].forEach(id => $(id).addEventListener("input", render));
 render();
 $("foot").innerHTML = `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
-  ${S.truncated ? `${S.truncated} PRs have more data than one query reads and are marked "partial data". ` : ""}
+  ${S.truncated ? `PRs with more data than one query reads are marked "partial data" (${S.truncated} now). ` : ""}
   Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>.`;
 </script>
 </body>

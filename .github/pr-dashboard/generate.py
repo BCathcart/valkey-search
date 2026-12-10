@@ -13,6 +13,7 @@ Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -629,11 +630,33 @@ def build(token, owner, repo, now):
     }
 
 
+def asset_versions():
+    """{asset name: the first 10 hex digits of its sha256}. Pages load assets/<name>?v=<this>, so a browser
+    holding an older cached copy (GitHub Pages sends max-age=600) fetches the new one with the new HTML."""
+    out = {}
+    for name in ASSETS:
+        with open(os.path.join(HERE, name), "rb") as f:
+            out[name] = hashlib.sha256(f.read()).hexdigest()[:10]
+    return out
+
+
+def version_assets(page, versions):
+    """Add ?v=<version> to the page's one reference to each asset; fail when a template does not have exactly one."""
+    for name, v in versions.items():
+        ref = f'assets/{name}"'
+        if page.count(ref) != 1:
+            raise RuntimeError(f"page must reference assets/{name} exactly once")
+        page = page.replace(ref, f'assets/{name}?v={v}"')
+    return page
+
+
 def write_site(out, data):
     """Write every page, the shared assets and data.json into out. All pages come from the same data."""
+    versions = asset_versions()
     for template, path, keys in SITE_PAGES:
         with open(os.path.join(HERE, template), encoding="utf-8") as f:
-            page = render(f.read(), {k: data[k] for k in keys})
+            # Versioned before the data goes in, so a PR title cannot add or hide a reference.
+            page = render(version_assets(f.read(), versions), {k: data[k] for k in keys})
         os.makedirs(os.path.dirname(os.path.join(out, path)), exist_ok=True)
         with open(os.path.join(out, path), "w", encoding="utf-8") as f:
             f.write(page)

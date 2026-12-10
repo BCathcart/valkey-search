@@ -27,7 +27,7 @@
   <dt>Expanded rows</dt><dd>The same columns as All open PRs on the reviewers page (PR, Title, Age, Idle, Reviewers, Checks, Stage), without Author, oldest PR first.</dd>
   <dt>Durations</dt><dd>Every age and idle time on the page is the exact time since the event as of the page's generation time (the "Generated" line), cut down to whole hours under a day ("4h", "&lt;1h" under an hour), then whole days ("1d", "120d").</dd>
   <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved by maintainer (a maintainer-pool reviewer's standing review is an approval and no pool reviewer requested changes).</dd>
-  <dt>Reviewers</dt><dd>Every reviewer of the PR with their status, as on the reviewers page: not reviewed, commented, changes requested, approved or dismissed, with ", re-requested" when GitHub asked them again after their latest review, and "(auto)" for an auto-assigned reviewer.</dd>
+  <dt>Reviewers</dt><dd>Every human reviewer of the PR with their status, as on the reviewers page; bot and AI reviewers are left out there and here: not reviewed, commented, changes requested, approved or dismissed, with ", re-requested" when GitHub asked them again after their latest review, and "(auto)" for an auto-assigned reviewer.</dd>
   <dt>CI pills</dt><dd>CI passing, CI failing, CI running, no CI: GitHub's check rollup for the head commit. CI failing (N): N unsuccessful checks (failed, timed out, cancelled, startup failure or action required, plus failed or errored status contexts). CI needs action (N): every unsuccessful check is waiting for someone to act (for example DCO); still counted as failing CI.</dd>
   <dt>Merge pills</dt><dd>merge conflict: GitHub says the PR conflicts with its base. merge check pending: GitHub has not finished computing that yet.</dd>
   <dt>Bots</dt><dd>A bot or automation account (for example valkeyrie-ops) is listed like any author. As in the Author column of All open PRs, its name is not linked to a GitHub profile.</dd>
@@ -86,7 +86,7 @@ function authorHtml(a) {
       ${stat("oldest", dur(a.oldestAgeSeconds))}
       ${stat("median age", dur(a.medianAgeSeconds))}
     </summary><div class="inner">
-      <p>${gh}${a.open} open PRs by ${person(a.login, a.kind)}: ${a.failing} failing CI, ${a.conflicts} with a merge conflict</p>
+      <p>${gh}${nPRs(a.open).replace(/ /, " open ")} by ${person(a.login, a.kind)}: ${a.failing} failing CI, ${a.conflicts} with a merge conflict</p>
       <div class="wrap"><table class="ptable" aria-label="${esc(a.login)}'s PRs"><thead><tr>${AUTHOR_HEAD.map(h => `<th${NUM_HEAD.has(h) ? ' class="num"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
     </div></details>`;
 }
@@ -107,7 +107,7 @@ sortable(aHeads, aSort, drawAuthors);
 $("q").addEventListener("input", drawAuthors);
 drawAuthors();
 $("foot").innerHTML = `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
-  ${S.truncated ? `${S.truncated} PRs have more data than one query reads and are marked "partial data". ` : ""}
+  ${S.truncated ? `PRs with more data than one query reads are marked "partial data" (${S.truncated} now). ` : ""}
   Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a> (per-author numbers under <code>authors</code>).`;
 </script>
 </body>
