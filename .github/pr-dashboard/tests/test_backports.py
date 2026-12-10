@@ -279,7 +279,9 @@ def raw_fixture(board_error=None, board_items=None, eligibility=()):
         {"number": 5, "status": "To be backported", "statusAt": "2026-12-09T00:00:00Z",
          "pr": src(5, state="CLOSED", mergedAt=None, url="javascript:alert(1)")},
         {"number": 7, "status": "Done", "statusAt": "2026-12-09T00:00:00Z", "pr": src(7)}]
-    board = {"1.3": {"project": 69, "title": "b", "url": "https://x/b", "items": items}}
+    # Every configured board, as fetch_raw reads them: only 1.3 has cards.
+    board = {rel: {"project": num, "title": "b", "url": f"https://x/b{num}", "items": []} for rel, num in bp.BOARDS.items()}
+    board["1.3"] = {"project": 69, "title": "b", "url": "https://x/b", "items": items}
     return {"repo": "o/r", "sweeps": sweeps, "reverts": [], "eligibility": list(eligibility),
             "boards": {} if board_error else board, "boardError": board_error}
 
@@ -565,10 +567,27 @@ class Fixes(unittest.TestCase):
         out = []
         rows = bp.parse_sweep_body("## Applied\n\n- #12: fix a thing\n- #13: another\n\n## Skipped\n\nNone.\n", out)
         self.assertEqual(rows["applied"], [])
-        self.assertEqual(out, ["applied has 2 lines with a #<number> but no table row"])
+        self.assertEqual(out, ["applied has 2 lines with a #<number> outside a table row, not counted"])
         out = []
         bp.parse_sweep_body(BODY.replace("| not a pr | junk | x |\n", ""), out)
         self.assertEqual(out, [])  # the real format: no problem
+
+    def test_a3b_loose_line_next_to_table_rows(self):
+        table = "| Source PR | Title | Result |\n| --- | --- | --- |\n| #1 | one | ok |\n"
+        out = []
+        rows = bp.parse_sweep_body(f"## Applied\n{table}- #2: two\n", out)  # the reviewer's body
+        self.assertEqual(([r["number"] for r in rows["applied"]], out),
+                         ([1], ["applied has 1 line with a #<number> outside a table row, not counted"]))
+        # Skipped and Needs attention the same way, also next to a table row that does not parse.
+        out = []
+        bp.parse_sweep_body(f"## Skipped\n{table}* #3 skipped\n## Needs attention\n{table}| x | y | z |\n#4 and #5\n", out)
+        self.assertEqual(out, ["1 table row under attention not understood",
+                               "skipped has 1 line with a #<number> outside a table row, not counted",
+                               "attention has 1 line with a #<number> outside a table row, not counted"])
+        # A header, a blank line or prose without #<number> stays valid; an unknown section is reported as such.
+        out = []
+        bp.parse_sweep_body(f"## Applied\n\n{table}\nAI resolution details are posted as comments.\n\n## Other\n- #9\n", out)
+        self.assertEqual(out, ['unknown section "Other"'])
 
     def test_a3c_marker_drift_and_unread_comments(self):
         unmarked = "<!-- valkey-ci-agent:backport-suggestion -->\nThis PR looks eligible for backport to `1.2`."
@@ -658,6 +677,81 @@ class Join(unittest.TestCase):
                 with open(os.path.join(out, "backports", "data.json"), "w", encoding="utf-8") as f:
                     f.write(body)
                 self.assertIsNone(generate.read_backports(out), body)
+
+    def main_with(self, obj):
+        """read_backports on a data.json holding obj (None when it is refused), then the main page in node."""
+        with tempfile.TemporaryDirectory() as out:
+            os.makedirs(os.path.join(out, "backports"))
+            with open(os.path.join(out, "backports", "data.json"), "w", encoding="utf-8") as f:
+                f.write(obj if isinstance(obj, str) else json.dumps(obj))
+            summary = generate.read_backports(out)
+        data = {k: site_data()[k] for k in generate.SITE_PAGES[0][2] if k != "backports"} | {"backports": summary}
+        main = run_page("main.html", data, "console.log(JSON.stringify({card: FAKE.els.bpCards.innerHTML,"
+                        " note: FAKE.els.bpNote.textContent, links: FAKE.els.links.innerHTML}));", root="./")
+        return summary, main
+
+    @needs_node
+    def test_partial_boards_label_states_no_card_fact_for_unread_releases(self):
+        for unread, words in ((["1.3"], "plus every tracked pair of 1.3 (board not read)"),
+                              (["1.2", "1.3"], "plus every tracked pair of 1.2 and 1.3 (boards not read)")):
+            raw = raw_fixture(eligibility=EL)
+            for rel in unread:
+                raw["boards"][rel]["statusOptions"] = ["Done", "Backport requested"]
+            main, page, d = self.main_and_backports(raw)
+            self.assertEqual((d["overview"]["anyBoardRead"], d["overview"]["boardsRead"], d["overview"]["unreadBoards"]),
+                             (True, False, unread))
+            label = f"not backported yet (card not Done), {words}"
+            n = re.search(r'<div class="v"><a href="\./backports/">(\d+)</a></div>', main["card"]).group(1)
+            self.assertEqual(page["count"], f"{n} of {n} rows")
+            self.assertIn(f'<div class="k">{label}</div>', main["card"])
+            self.assertIn(f"{n} {label}, ", main["links"])
+            self.assertIn("not read, so ", main["note"])
+            got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent, s: FAKE.els.unfinSub.textContent}));")
+            self.assertEqual(got["t"], label[0].upper() + label[1:])
+            self.assertIn(f"plus every tracked pair of {' and '.join(unread)}: ", got["s"])
+            self.assertIn("so the page cannot say which of those are Done", got["s"])
+        # Every board read, and none read: the wording of before.
+        main, _, _ = self.main_and_backports(raw_fixture(eligibility=EL))
+        self.assertIn('<div class="k">not backported yet (card not Done)</div>', main["card"])
+        main, _, d = self.main_and_backports(raw_fixture("HTTP 403", eligibility=EL))
+        self.assertIn('<div class="k">tracked (boards not read, so Done pairs are included)</div>', main["card"])
+        got = page_run(d, "console.log(JSON.stringify({t: FAKE.els.unfinTitle.textContent}));")
+        self.assertEqual(got["t"], "Tracked backports (boards not read)")
+
+    def test_boards_read_needs_every_configured_board(self):
+        raw = raw_fixture()
+        del raw["boards"]["1.1"]
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        self.assertEqual((d["boardsRead"], d["overview"]["boardsRead"], d["overview"]["unreadBoards"]), (False, False, ["1.1"]))
+
+    @needs_node
+    def test_incomplete_or_mistyped_backports_data_falls_back(self):
+        good = {"generatedAt": "2026-12-10 18:15 UTC", "generatedAtIso": "2026-12-10T18:15:06Z", "windowDays": 120,
+                "boardError": None, "overview": {"pairs": 3, "unfinished": 2, "suggested": 1, "anyBoardRead": True,
+                                                 "boardsRead": False, "unreadBoards": ["1.3"], "releases": 4, "openSweeps": 1}}
+        summary, main = self.main_with(good)
+        self.assertEqual(summary["overview"], good["overview"])
+        self.assertIn("plus every tracked pair of 1.3", main["card"])
+        # The reviewer's two objects: refused, and the main page says the numbers were not available.
+        first = {"generatedAt": "x", "overview": {"pairs": 1, "unfinished": 1, "releases": 1}}
+        second = dict(first, overview=dict(first["overview"], anyBoardRead=True, boardsRead=False, openSweeps=0))
+        bad = [first, second, "", "[]", '"x"', "null"]
+        wrong = {"generatedAt": ["x", "2026-12-10", None, 5], "generatedAtIso": ["2026-12-10 18:15 UTC", None],
+                 "windowDays": ["120", -1, True, None], "boardError": [5, ["x"]], "overview": [None, [], "x"]}
+        bad += [dict(good, **{k: v}) for k, vs in wrong.items() for v in vs]
+        bad += [{k: v for k, v in good.items() if k != key} for key in ("generatedAt", "generatedAtIso", "windowDays", "overview")]
+        owrong = {"pairs": ["3", None, -1, True, 1.5], "unfinished": ["2", None, 4], "releases": ["4", None, False],
+                  "openSweeps": ["1", None, -2], "anyBoardRead": [1, "true", None], "boardsRead": [0, "false", None],
+                  "unreadBoards": [None, "1.3", [3], {"1.3": 1}, []]}
+        bad += [dict(good, overview=dict(good["overview"], **{k: v})) for k, vs in owrong.items() for v in vs]
+        bad += [dict(good, overview=dict(good["overview"], boardsRead=True)),  # every board read, yet 1.3 unread
+                dict(good, overview=dict(good["overview"], anyBoardRead=False, boardsRead=True, unreadBoards=[]))]
+        for obj in bad:
+            summary, main = self.main_with(obj)
+            self.assertIsNone(summary, obj)
+            self.assertEqual(main["card"], "", obj)
+            self.assertEqual(main["note"], "The backports data of this run could not be read, so no backports number is shown.")
+            self.assertIn("Its numbers were not available when this page was built.", main["links"])
 
     def test_c3_backports_page_loads_the_versioned_site_assets(self):
         with tempfile.TemporaryDirectory() as out:

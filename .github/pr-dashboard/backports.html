@@ -191,10 +191,16 @@ $("cardsNote").innerHTML = `A PR tracked for two releases is counted once in eac
 
 // Not backported yet.
 const unfinished = DATA.rows.filter(r => r.state !== "backported");
-if (!anyBoard) $("unfinTitle").textContent = "Tracked backports (boards not read)";
-$("unfinSub").textContent = (anyBoard
-  ? "Every tracked (source PR, release) pair whose card on that release's board does not say Done. "
-  : "Every tracked (source PR, release) pair. Without the boards the page cannot tell which are Done. ")
+// Some boards read, others not: the count also holds every tracked pair of the unread releases (the same words
+// as the main page's card, bpUnfinishedLabel in shared.js), and nothing is said about those pairs' cards.
+const unreadRels = anyBoard && !DATA.boardsRead ? DATA.overview.unreadBoards : [];
+const unfinLabel = bpUnfinishedLabel(unreadRels);
+$("unfinTitle").textContent = anyBoard ? unfinLabel[0].toUpperCase() + unfinLabel.slice(1) : "Tracked backports (boards not read)";
+$("unfinSub").textContent = (!anyBoard
+  ? "Every tracked (source PR, release) pair. Without the boards the page cannot tell which are Done. "
+  : !unreadRels.length ? "Every tracked (source PR, release) pair whose card on that release's board does not say Done. "
+  : "Every tracked (source PR, release) pair whose card on that release's board does not say Done, plus every tracked pair of "
+    + `${andList(unreadRels)}: ${unreadRels.length > 1 ? "their boards were" : "its board was"} not read, so the page cannot say which of those are Done. `)
   + "A pair is tracked when the bot's comment names the release, its card says \"To be backported\", or a sweep PR lists it. A PR for two releases has two rows.";
 for (const r of unfinished) {
   r.mergedSort = since(r.mergedAt) ?? -Infinity;

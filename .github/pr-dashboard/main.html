@@ -44,12 +44,15 @@ freshLine(`Dashboards of the open pull requests in <a href="https://github.com/$
 const BP = DATA.backports, BS = BP && BP.overview;
 const pairs = n => `${n} (source PR, release) ${n === 1 ? "pair" : "pairs"}`;
 // The one backports number the main page shows: the row count of the backports page's first table. With every
-// board read it is the pairs whose card does not say Done; with none read it is every tracked pair.
-const bpNumber = !BS ? null : BS.anyBoardRead ? [BS.unfinished, "not backported yet (card not Done)" + (BS.boardsRead ? "" : `; board${BS.unreadBoards.length > 1 ? "s" : ""} ${BS.unreadBoards.join(", ")} not read, so ${BS.unreadBoards.length > 1 ? "their" : "its"} pairs count here whatever their card says`)]
-  : [BS.unfinished, "tracked (boards not read, so Done pairs are included)"];
+// board read it is the pairs whose card does not say Done; with some read, those plus every tracked pair of the
+// unread releases; with none read it is every tracked pair. [number, label, note on the unread boards or ""].
+const unread = BS && !BS.boardsRead ? BS.unreadBoards : [];
+const bpNumber = !BS ? null : BS.anyBoardRead ? [BS.unfinished, bpUnfinishedLabel(unread), !unread.length ? ""
+    : `board${unread.length > 1 ? "s" : ""} ${andList(unread)} not read, so ${unread.length > 1 ? "their" : "its"} pairs count here whatever their card says`]
+  : [BS.unfinished, "tracked (boards not read, so Done pairs are included)", ""];
 const bpText = !BS ? "Backport progress for each release branch. Its numbers were not available when this page was built."
   : `Backport progress for each release branch: ${pairs(BS.pairs)} tracked across ${BS.releases} release branches, `
-    + (BS.anyBoardRead ? `${bpNumber[0]} ${bpNumber[1]}` : "the boards were not read, so the page cannot say which are backported")
+    + (BS.anyBoardRead ? `${bpNumber[0]} ${esc(bpNumber[1])}` : "the boards were not read, so the page cannot say which are backported")
     + `, ${nPRs(BS.openSweeps).replace("PR", "open sweep PR")}.`;
 // One card per dashboard: what the page answers.
 const LINKS = [
@@ -61,10 +64,10 @@ $("links").innerHTML = LINKS.map(([path, name, what]) => `<a href="${href(path)}
 // Five headline cards; the rest are on the reviewers page. Indexes into the shared cards: open PRs, median age,
 // needs first review (no human review), failing CI, merge conflicts.
 drawCards(MAIN_CARDS, "Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). The reviewers page has these cards and more.");
-$("bpCards").innerHTML = bpNumber ? `<div class="card" role="group" aria-label="${esc(bpNumber[1])}"><div class="v"><a href="${href("backports/")}">${bpNumber[0]}</a></div><div class="k">${esc(bpNumber[1].split(";")[0])}</div></div>` : "";
+$("bpCards").innerHTML = bpNumber ? `<div class="card" role="group" aria-label="${esc(bpNumber[1])}"><div class="v"><a href="${href("backports/")}">${bpNumber[0]}</a></div><div class="k">${esc(bpNumber[1])}</div></div>` : "";
 $("bpNote").textContent = !BS ? "The backports data of this run could not be read, so no backports number is shown."
   : `The same number as the row count of the first table on the backports page, from its data generated ${BP.generatedAt}`
-    + (BP.boardError ? ` (boards not read: ${BP.boardError}).` : BS.boardsRead ? "." : `; ${bpNumber[1].split("; ")[1]}.`);
+    + (BP.boardError ? ` (boards not read: ${BP.boardError}).` : !bpNumber[2] ? "." : `; ${bpNumber[2]}.`);
 $("foot").innerHTML = `Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>.`;
 </script>
 </body>

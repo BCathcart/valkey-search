@@ -32,6 +32,13 @@ const person = (l, kind) => kind === "user" ? `<a href="https://github.com/${enc
 // "1 PR" / "N PRs", and the verb that agrees with it.
 const nPRs = n => `${n} ${n === 1 ? "PR" : "PRs"}`;
 const nPRsHave = n => `${nPRs(n)} ${n === 1 ? "has" : "have"}`;
+// "1.3", "1.2 and 1.3", "1.1, 1.2 and 1.3".
+const andList = xs => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join("");
+// The backports count with some release boards read and others not (overview.unreadBoards): the main page and the
+// backports page use these words, which say nothing about the cards of the unread releases' pairs.
+const BP_UNFINISHED = "not backported yet (card not Done)";
+const bpUnfinishedLabel = unread => !unread.length ? BP_UNFINISHED
+  : `${BP_UNFINISHED}, plus every tracked pair of ${andList(unread)} (board${unread.length > 1 ? "s" : ""} not read)`;
 const prLink = p => `<a href="${esc(p.url)}">#${p.number}</a>`;
 
 const CHECKS = {

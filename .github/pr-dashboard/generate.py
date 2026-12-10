@@ -734,6 +734,43 @@ def write_assets(out):
 BACKPORT_KEYS = ("generatedAt", "generatedAtIso", "overview", "windowDays", "boardError")
 
 
+def backports_problem(d):
+    """Why backports/data.json cannot go on the main page, or None: every field main.html reads (and every field
+    copied to it), with its type, and the combinations of the board flags the page's wording relies on."""
+    def count(x):
+        return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+    def time_ok(x, fmt):
+        try:
+            return isinstance(x, str) and datetime.strptime(x, fmt) is not None
+        except ValueError:
+            return False
+
+    if not isinstance(d, dict):
+        return "not a JSON object"
+    if not time_ok(d.get("generatedAt"), "%Y-%m-%d %H:%M UTC") or not time_ok(d.get("generatedAtIso"), "%Y-%m-%dT%H:%M:%SZ"):
+        return "generatedAt or generatedAtIso is not a generation time"
+    if not count(d.get("windowDays")) or not (d.get("boardError") is None or isinstance(d["boardError"], str)):
+        return "windowDays is not a count or boardError is not a string or null"
+    s = d.get("overview")
+    if not isinstance(s, dict):
+        return "overview is not an object"
+    bad = [k for k in ("pairs", "unfinished", "releases", "openSweeps") if not count(s.get(k))]
+    bad += [k for k in ("anyBoardRead", "boardsRead") if not isinstance(s.get(k), bool)]
+    unread = s.get("unreadBoards")
+    if not isinstance(unread, list) or not all(isinstance(r, str) for r in unread):
+        bad.append("unreadBoards")
+    if bad:
+        return f"overview {', '.join(bad)} missing or of the wrong type"
+    if s["unfinished"] > s["pairs"]:
+        return "overview unfinished is larger than pairs"
+    if s["boardsRead"] and (not s["anyBoardRead"] or unread):
+        return "overview says every board was read but also that some were not"
+    if s["anyBoardRead"] and not s["boardsRead"] and not unread:
+        return "overview says some boards were not read but names none"
+    return None
+
+
 def read_backports(out):
     """The backports page's own numbers from <out>/backports/data.json, or None (with a warning) when that file is
     missing or malformed: the main page then says the backports numbers are not available."""
@@ -741,9 +778,9 @@ def read_backports(out):
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        s = d["overview"]
-        if not all(isinstance(s.get(k), int) and not isinstance(s.get(k), bool) for k in ("pairs", "unfinished", "releases")):
-            raise ValueError("overview counts are not integers")
+        problem = backports_problem(d)
+        if problem:
+            raise ValueError(problem)
         return {k: d.get(k) for k in BACKPORT_KEYS}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         print(f"warning: backports data not available ({path}: {e}); the main page shows no backports numbers",

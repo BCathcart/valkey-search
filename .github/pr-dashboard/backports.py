@@ -166,9 +166,9 @@ def parse_sweep_body(body, problems=None):
     or the "---" footer; rows whose first cell has no "#<number>" are ignored.
     When problems is a list, signs that the bot's body format changed are
     appended to it: an unknown "## " heading, table rows in a known section
-    that do not parse, a known section with "#<number>" text but no table row
-    (for example the rows turned into a list), or a non-empty body with none
-    of the three sections. A known section with no rows and no "#<number>" is
+    that do not parse, every line in a known section with "#<number>" text
+    outside a table row (for example rows turned into a list, all of them or
+    only some), or a non-empty body with none of the three sections. A known section with no rows and no "#<number>" is
     not a problem.
     """
     out = {"applied": [], "skipped": [], "attention": []}
@@ -202,9 +202,8 @@ def parse_sweep_body(body, problems=None):
         out[cur].append(row)
     for sec, k in unparsed.items():
         problems.append(f"{k} table row{'s' if k > 1 else ''} under {sec} not understood")
-    for sec, k in loose.items():
-        if not out[sec] and sec not in unparsed:
-            problems.append(f"{sec} has {k} line{'s' if k > 1 else ''} with a #<number> but no table row")
+    for sec, k in loose.items():  # whether or not other rows of the section parsed: these PRs are not counted
+        problems.append(f"{sec} has {k} line{'s' if k > 1 else ''} with a #<number> outside a table row, not counted")
     if (body or "").strip() and not seen:
         problems.append("no Applied, Skipped or Needs attention section")
     return out
@@ -684,10 +683,12 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             "boardUrl": https((raw["boards"].get(rel) or {}).get("url")),
         }
     unfinished = [r for r in rows if r["state"] != "backported"]
+    # Releases with a board configured whose cards this run did not use (not read, missing, or failed the check).
+    unread = [rel for rel in releases if not per[rel]["boardRead"] and per[rel]["project"]]
     return {
         "repo": raw.get("repo"), "generatedAt": now.strftime("%Y-%m-%d %H:%M UTC"),
         "generatedAtIso": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "recentDays": RECENT_DAYS, "recentShown": RECENT_SHOWN,
-        "boardsRead": boards_ok and not board_problems, "boardError": raw.get("boardError"),
+        "boardsRead": not unread, "boardError": raw.get("boardError"),
         "boardProblems": board_problems, "sweepWarnings": sweep_warnings, "eligibilityWarnings": elig_warnings,
         "eligibilityPRs": len(read), "eligibilityWindowPRs": len(raw.get("eligibility") or []),
         "eligibilityExtraPRs": len(raw.get("eligibilityExtra") or []), "suggestedPRs": len(sugg),
@@ -698,8 +699,7 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             "pairs": len(rows), "unfinished": len(unfinished),
             "suggested": sum(1 for r in rows if r["state"] == "suggested"),
             "anyBoardRead": any(p["boardRead"] for p in per.values()),
-            "boardsRead": boards_ok and not board_problems,
-            "unreadBoards": [rel for rel in releases if not per[rel]["boardRead"] and per[rel]["project"]],
+            "boardsRead": not unread, "unreadBoards": unread,
             "releases": len(releases), "openSweeps": len(open_prs),
         },
         "processChecked": PROCESS_CHECKED,
