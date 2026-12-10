@@ -242,13 +242,12 @@ def run_page(template, data, body, root="../", pre=""):
 
 
 def main_panels(got):
-    """[(href, name, [(value, label, tooltip)], panel text, secondary)] of the main page's panels."""
+    """[(href, name, [(value, label, tooltip)], panel text, panel HTML)] of the main page's panels (got["panels"])."""
     out = []
-    for key, sec in (("primary", False), ("secondary", True)):
-        for h, name, body in re.findall(r'<a class="dpanel" href="([^"]*)"><span class="dname">([^<]*)</span>(.*?)</a>', got[key], re.S):
-            nums = [(v, html.unescape(k), html.unescape(t or "")) for t, v, k in
-                    re.findall(r'<div class="hn"(?: title="([^"]*)")?><b>(.*?)</b><span>([^<]*)</span></div>', body)]
-            out.append((h, name, nums, html.unescape(re.sub(r"<[^>]+>", " ", body)), sec))
+    for h, name, body in re.findall(r'<a class="dpanel" href="([^"]*)"><span class="dname">([^<]*)</span>(.*?)</a>', got["panels"], re.S):
+        nums = [(v, html.unescape(k), html.unescape(t or "")) for t, v, k in
+                re.findall(r'<div class="hn"(?: title="([^"]*)")?><b>(.*?)</b><span>([^<]*)</span></div>', body)]
+        out.append((h, name, nums, html.unescape(re.sub(r"<[^>]+>", " ", body)), body))
     return out
 
 
@@ -315,8 +314,8 @@ def summary_of(rels_html, rel):
 
 def bp_panel(data):
     """The main page's Backport Tracking panel: {"nums": [(value, label, tooltip)], "text", "note"}."""
-    got = run_page("main.html", data, "console.log(JSON.stringify({primary: FAKE.els.primary.innerHTML,"
-                   " secondary: FAKE.els.secondary.innerHTML, note: FAKE.els.bpNote.textContent}));", root="./")
+    got = run_page("main.html", data, "console.log(JSON.stringify({panels: FAKE.els.panels.innerHTML,"
+                   " note: FAKE.els.bpNote.textContent}));", root="./")
     panel = [p for p in main_panels(got) if p[1] == "Backport Tracking"][0]
     return {"nums": panel[2], "text": panel[3], "note": got["note"]}
 

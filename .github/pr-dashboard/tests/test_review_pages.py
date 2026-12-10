@@ -406,13 +406,15 @@ class HomeTest(unittest.TestCase):
     @needs_node
     def test_main_page(self):
         data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
-        got = run_page("main.html", data, 'console.log(JSON.stringify({primary: FAKE.els.primary.innerHTML, '
-                       'secondary: FAKE.els.secondary.innerHTML, sub: FAKE.els.sub.innerHTML, foot: FAKE.els.foot.innerHTML}));',
-                       root="./")
+        got = run_page("main.html", data, 'console.log(JSON.stringify({panels: FAKE.els.panels.innerHTML, '
+                       'sub: FAKE.els.sub.innerHTML, foot: FAKE.els.foot.innerHTML}));', root="./")
         panels = main_panels(got)
-        # One panel per dashboard in the nav's order; Author View alone in the secondary row.
-        self.assertEqual([(h, n, sec) for h, n, _, _, sec in panels], [("./reviewers/", "Review Tracking", False),
-                         ("./backports/", "Backport Tracking", False), ("./authors/", "Author View", True)])
+        # One panel per dashboard in the nav's order, all three in one row of equal panels.
+        self.assertEqual([(h, n) for h, n, _, _, _ in panels], [("./reviewers/", "Review Tracking"),
+                         ("./backports/", "Backport Tracking"), ("./authors/", "Author View")])
+        self.assertEqual(got["panels"].count('<a class="dpanel" '), 3)
+        # The note about the backports number sits inside the Backport Tracking panel, not under Author View.
+        self.assertEqual([n for _, n, _, _, body in panels if 'id="bpNote"' in body], ["Backport Tracking"])
         self.assertIn("not available", panels[1][3])  # no backports data in this run: no number
         self.assertEqual(panels[1][2], [])
         # Review Tracking: four of that page's own cards, each with the same number and its counted term.
@@ -436,8 +438,7 @@ class HomeTest(unittest.TestCase):
     @needs_node
     def test_main_page_panel_words(self):
         data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
-        got = run_page("main.html", data, 'console.log(JSON.stringify({primary: FAKE.els.primary.innerHTML, '
-                       'secondary: FAKE.els.secondary.innerHTML}));', root="./")
+        got = run_page("main.html", data, 'console.log(JSON.stringify({panels: FAKE.els.panels.innerHTML}));', root="./")
         panels = {name: (nums, text) for _, name, nums, text, _ in main_panels(got)}
         # Author View's counted term is that page's own column heading.
         heads = re.findall(r'<button type="button">([^<]+)</button>', read_src("authors.html"))

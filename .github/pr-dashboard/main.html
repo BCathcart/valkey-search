@@ -21,9 +21,7 @@ if (OLD_REVIEWER_IDS.includes((globalThis.location?.hash || "").slice(1)))
 <p class="sub" id="sub"></p>
 <p class="stale" id="stale" role="alert" hidden></p>
 
-<div class="dash" id="primary"></div>
-<div class="dash secondary" id="secondary"></div>
-<p class="sub small" id="bpNote"></p>
+<div class="dash" id="panels"></div>
 
 <footer id="foot"></footer>
 
@@ -57,13 +55,14 @@ const bpNums = !BS ? null : [
 ];
 const authorNums = [[DATA.authors.length, "authors with open PRs", "Every author with an open PR, bots included"],
   [SUMMARY.stages.author, SUMMARY.stages.author === 1 ? "PR waiting on author" : "PRs waiting on author", "The Waiting on author column added up: PRs whose turn is Waiting on author"]];
-// One panel per dashboard, in the nav's order; the whole panel is the link.
-const panel = (path, name, what, nums) => `<a class="dpanel" href="${href(path)}"><span class="dname">${name}</span>`
-  + `<span class="dwhat">${what}</span>` + (typeof nums === "string" ? `<span class="dmissing">${nums}</span>` : `<span class="nums">${nums.map(num).join("")}</span>`) + "</a>";
-$("primary").innerHTML = panel("reviewers/", "Review Tracking", "For reviewers: each reviewer's queue and every open PR, with whose turn it is.", rev)
+// One panel per dashboard, in the nav's order, all the same size; the whole panel is the link. tail: HTML at its foot.
+const panel = (path, name, what, nums, tail = "") => `<a class="dpanel" href="${href(path)}"><span class="dname">${name}</span>`
+  + `<span class="dwhat">${what}</span>` + (typeof nums === "string" ? `<span class="dmissing">${nums}</span>` : `<span class="nums">${nums.map(num).join("")}</span>`)
+  + tail + "</a>";
+$("panels").innerHTML = panel("reviewers/", "Review Tracking", "For reviewers: each reviewer's queue and every open PR, with whose turn it is.", rev)
   + panel("backports/", "Backport Tracking", "For backporters: per release, which merged PRs still need backporting and where each one stands.",
-    bpNums || "Its numbers were not available when this page was built.");
-$("secondary").innerHTML = panel("authors/", "Author View", "For authors: your open PRs and how the review of each is going.", authorNums);
+    bpNums || "Its numbers were not available when this page was built.", '<span class="dnote" id="bpNote"></span>')
+  + panel("authors/", "Author View", "For authors: your open PRs and how the review of each is going.", authorNums);
 $("bpNote").textContent = !BS ? "The backports data of this run could not be read, so no backports number is shown."
   : `${BS.anyBoardRead ? "Not backported yet" : "Tracked"} is the number of rows in the per-release tables of Backport Tracking added up, from its data generated ${BP.generatedAt}`
     + (BP.boardError ? ` (boards not read: ${BP.boardError}).` : bpNumber[3] ? `; ${bpNumber[3]}.`
