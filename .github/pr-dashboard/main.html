@@ -47,7 +47,7 @@ const bpNumber = !BS ? null : BS.anyBoardRead ? [BS.unfinished, BP_UNFINISHED.sp
 // One number: [value, label, tooltip]. The label is the linked page's own counted term; details go in the tooltip.
 const num = ([v, label, tip]) => `<div class="hn"${tip ? ` title="${esc(tip)}"` : ""}><b>${v}</b><span>${esc(label)}</span></div>`;
 // Review Tracking's own cards (shared.js): open PRs, needs first review, waiting on reviewer, median age.
-const rev = [0, 6, 7, 1].map(i => cards[i]).map(([v, k]) => [v, k.split(" (")[0], k.includes(" (") ? k : ""]);
+const rev = ["open", "first", "reviewer", "medianAge"].map(card).map(([, v, k]) => [v, k.split(" (")[0], k.includes(" (") ? k : ""]);
 const bpNums = !BS ? null : [
   [bpNumber[0], bpNumber[1], bpNumber[2]],
   [BS.suggested, BS.boardsRead ? "suggested, waiting on a maintainer" : "suggested",

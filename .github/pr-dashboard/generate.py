@@ -94,6 +94,10 @@ STAGES = {
     "first": "Needs first review",
     "reviewer": "Waiting on reviewer",
 }
+# The per-author count of each turn (data.json "authors"), in the order the fields are written (the Author View
+# columns, author's own to-do first). One entry per turn in STAGES.
+AUTHOR_TURN_FIELDS = {"author": "waitingOnAuthor", "reviewer": "waitingOnReviewer", "first": "needsFirstReview",
+                      "merge": "waitingOnMerge", "draft": "drafts"}
 # Approval tags (data.json "approvals"), in display order, and the pool each one stands for.
 APPROVAL_TAGS = ("maintainer", "first-pass", "reviewer")
 POOL_TAG = {"maintainer": "maintainer", "first-pass": "first-pass", "other": "reviewer"}
@@ -770,8 +774,6 @@ def authors(prs, now):
     needsFirstReview, waitingOnMerge, drafts) never overlap and add up to open; failing, conflicts and
     failingOrConflict can overlap any of them.
     """
-    turn_field = {"author": "waitingOnAuthor", "reviewer": "waitingOnReviewer", "first": "needsFirstReview",
-                  "merge": "waitingOnMerge", "draft": "drafts"}
     by = {}
     for p in prs:
         by.setdefault(p["author"], []).append(p)
@@ -782,7 +784,7 @@ def authors(prs, now):
         out.append({
             "login": login, "kind": ps[0]["authorKind"],
             "open": len(ps),
-            **{f: sum(1 for p in ps if p["stage"] == k) for k, f in turn_field.items()},
+            **{f: sum(1 for p in ps if p["stage"] == k) for k, f in AUTHOR_TURN_FIELDS.items()},
             "failing": sum(1 for p in ps if p["checks"] == "fail"),
             "conflicts": sum(1 for p in ps if p["conflict"]),
             "failingOrConflict": sum(1 for p in ps if p["checks"] == "fail" or p["conflict"]),

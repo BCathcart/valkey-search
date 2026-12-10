@@ -171,8 +171,9 @@ $("people").innerHTML = ["first-pass", "maintainer", "other"].map(pool => {
 for (const p of DATA.prs) {
   p.reviewersText = p.reviewers.map(r => r.login).join(" ").toLowerCase();
   p.checksRank = {fail: 0, pending: 1, none: 2, pass: 3}[p.checks] - (p.conflict ? 0.5 : 0);
-  // Status sorts by turn in rule order, then by the strongest tag (maintainer, first pass, reviewer, none).
-  p.stageRank = STAGE_ORDER.indexOf(p.stage) + (TAG_ORDER.findIndex(k => p.approvals.includes(k)) + 4) % 4 / 4;
+  // Status sorts by turn in rule order, then by the strongest tag (TAG_ORDER, then none): a fraction below 1.
+  const tags = TAG_ORDER.length + 1;
+  p.stageRank = STAGE_ORDER.indexOf(p.stage) + (TAG_ORDER.findIndex(k => p.approvals.includes(k)) + tags) % tags / tags;
   // Sort on the exact seconds the cells print, not the rounded ...Days fields. No idle timestamp sorts lowest.
   p.ageSort = since(p.createdAt);
   p.idleSort = since(p.lastHumanActivityAt) ?? -Infinity;

@@ -929,7 +929,7 @@ class DurationTest(unittest.TestCase):
     @needs_node
     def test_cards_and_person_summary(self):
         # The page runs on site_data(), which is fixture_data() plus the top-level fields.
-        got = reviewers_page("""console.log(JSON.stringify({cards: cards.map(c => c[0]),
+        got = reviewers_page("""console.log(JSON.stringify({cards: cards.map(c => c[1]),
   people: DATA.people.map(u => [u.login, ...[...personHtml(u).matchAll(/<b>([^<]*)<\\/b><span class="lbl">(oldest|median) wait/g)].map(m => m[1])])}));""")
         # median age: (24 h + 47.28 h) / 2 = 35.64 h; oldest 39 days; median idle (1.15 h + 1.42 h) / 2 = 1.29 h.
         self.assertEqual([got["cards"][1], got["cards"][2], got["cards"][-1]],

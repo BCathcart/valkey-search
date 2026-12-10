@@ -10,8 +10,10 @@ const GEN = Date.parse(DATA.generatedAtIso);
 const since = ts => { const t = ts ? Date.parse(ts) : NaN; return Number.isNaN(t) ? null : (GEN - t) / 1000; };
 const dur = s => { if (s == null || Number.isNaN(s)) return "-"; const h = s / 3600; return h < 1 ? "<1h" : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(h / 24)}d`; };
 // The Status column: one turn pill (who acts next, data.json "stage"), then one tag per current approval.
-// STAGE_ORDER is the rule order; the first rule that applies gives the turn (README.md, "Status").
-const STAGE_ORDER = ["draft", "merge", "author", "first", "reviewer"];
+// STAGE_ORDER is the rule order, taken from generate.STAGES through the page data (stageLabels), so it is defined
+// once; the first rule that applies gives the turn (README.md, "Status"). Every page's data carries stageLabels.
+// STAGE_CLASS and STAGE_TIP have one entry per turn (a test checks the keys against generate.STAGES).
+const STAGE_ORDER = Object.keys(DATA.stageLabels);
 const STAGE_CLASS = {draft: "mute", author: "warn", first: "bad", merge: "ok", reviewer: "info"};
 const STAGE_TIP = {
   draft: "The PR is a draft. The author acts next.",
@@ -21,6 +23,7 @@ const STAGE_TIP = {
   reviewer: "The author answered the feedback, the code changed after the approvals, or only a non-maintainer approved. Reviewers act next.",
 };
 // Approval tags (data.json "approvals"): a standing approval with no non-merge commit after it.
+// TAG_ORDER is generate.APPROVAL_TAGS (a test checks it, and the keys of TAG_LABEL and TAG_WHO).
 const TAG_ORDER = ["maintainer", "first-pass", "reviewer"];
 const TAG_LABEL = {maintainer: "\u2713 maintainer", "first-pass": "\u2713 first pass", reviewer: "\u2713 reviewer"};
 const TAG_WHO = {maintainer: "maintainer pool", "first-pass": "first-pass pool", reviewer: "not in a pool"};
@@ -110,30 +113,29 @@ function freshness() {
   st.textContent = `This page is ${$("ago").textContent.replace(" ago", "")} old. It normally refreshes every 20 minutes, so the update job may be failing.`;
 }
 
-// Headline cards of Review Tracking; Home shows four of their numbers.
+// Headline cards of Review Tracking: [key, value (HTML), label]; Home shows four of them, picked by key (card()).
+// The turn cards follow STAGE_ORDER, one per turn, labelled by TURN_CARD_LABEL.
 const S = DATA.summary;
+const TURN_CARD_LABEL = {draft: "drafts", merge: "waiting on merge", author: "waiting on author",
+  first: "needs first review (no human GitHub review, non-draft; PR comments not read)", reviewer: "waiting on reviewer"};
 const cards = !S ? [] : [
-  [S.open, "open PRs"],
-  [dur(S.medianAgeSeconds), "median age"],
-  [S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageSeconds)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
-  // The five turns, in rule order (STAGE_ORDER).
-  [S.drafts, "drafts"],
-  [S.stages.merge, "waiting on merge"],
-  [S.stages.author, "waiting on author"],
-  [S.stages.first, "needs first review (no human GitHub review, non-draft; PR comments not read)"],
-  [S.stages.reviewer, "waiting on reviewer"],
-  [S.failing, `failing CI (${S.failingAndConflict} also conflicted)`],
-  [S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
-  [dur(S.medianIdleHumanSeconds), "median idle (human)"],
+  ["open", S.open, "open PRs"],
+  ["medianAge", dur(S.medianAgeSeconds), "median age"],
+  ["oldest", S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageSeconds)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
+  ...STAGE_ORDER.map(k => [k, S.stages[k], TURN_CARD_LABEL[k]]),
+  ["failingCI", S.failing, `failing CI (${S.failingAndConflict} also conflicted)`],
+  ["conflicts", S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
+  ["medianIdle", dur(S.medianIdleHumanSeconds), "median idle (human)"],
 ];
+const card = key => cards.find(c => c[0] === key);
 // Said under the cards on every page that shows them.
 const CARDS_NOTE = !S ? "" : `Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). `
   + `Drafts, the three "waiting on" cards and needs first review are turns: they never overlap and add up to the ${nPRs(S.open).replace(/ /, " open ")}. `
   + `The approval tags are counted under "PRs by whose turn".`;
-// pick: the indexes of the cards to show (default all); note: the sentence under them.
-function drawCards(pick = cards.map((_, i) => i), note = CARDS_NOTE) {
-  $("cards").innerHTML = pick.map(i => cards[i]).map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
-  $("cardsNote").textContent = note;
+// Every card, then the sentence under them.
+function drawCards() {
+  $("cards").innerHTML = cards.map(([, v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
+  $("cardsNote").textContent = CARDS_NOTE;
 }
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a
