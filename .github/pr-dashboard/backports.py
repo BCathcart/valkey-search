@@ -33,8 +33,10 @@ import urllib.error
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import generate  # noqa: E402  (request, graphql, parse_ts, shape, fetch_pools, render)
+# The review side lives in generate.py: the HTTP and GraphQL helpers and the API call count, parse_ts and is_bot,
+# shape(), fetch_pools() and PR_FIELDS for the open sweep PRs (the same cells as the reviewers page), STAGES, and
+# writing a page with the shared assets. Run as a script, this file's directory is on sys.path already.
+import generate  # noqa: E402
 
 # Release branch -> project number in the valkey-io organisation. Source of
 # truth: repos.yml in valkey-io/valkey-ci-agent (also BACKPORTING.md). The
@@ -119,18 +121,6 @@ def https(url):
 
 class BoardUnavailable(Exception):
     """The token cannot read organisation project boards (permission or scope)."""
-
-
-def pr_fields():
-    """The PR node selection of generate.PR_QUERY, so open sweeps get the same cells as the reviewers page."""
-    q = generate.PR_QUERY
-    start = q.index("{", q.index("nodes", q.index("pullRequests(")))
-    depth = 0
-    for i in range(start, len(q)):
-        depth += {"{": 1, "}": -1}.get(q[i], 0)
-        if depth == 0:
-            return q[start + 1:i]
-    raise RuntimeError("cannot find the PR fields in generate.PR_QUERY")
 
 
 # --- parsing sweep bodies -------------------------------------------------
@@ -637,7 +627,7 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
     if open_nums:
         pools = generate.fetch_pools(token, owner, repo) if token else None
         fp, mt = pools or ([], [])
-        nodes = fetch(open_nums, pr_fields())
+        nodes = fetch(open_nums, generate.PR_FIELDS)  # the same fields as the reviewers page, so the same cells
         for num in sorted(open_nums):
             sw = by_num[num]
             p = generate.shape(nodes[num], set(fp), set(mt), now)
@@ -713,28 +703,21 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
 
 
 def main():
+    """The workflow's "Generate backports page" step: python3 backports.py --out <dir>, before generate.py."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="_site", help="output directory; the page goes to <out>/backports/")
     ap.add_argument("--raw", help="also write the raw API answers to this file (for recounts)")
     args = ap.parse_args()
-    token = os.environ.get("GITHUB_TOKEN")
-    if not token:
-        sys.exit("GITHUB_TOKEN is required")
-    owner, repo = os.environ.get("TARGET_REPO", "valkey-io/valkey-search").split("/")
+    token, owner, repo = generate.target_repo()
     now = datetime.now(timezone.utc)
     # Missing or empty: the boards are not read, and the page says so (the workflow passes an unset secret as "").
     raw = fetch_raw(token, owner, repo, os.environ.get("PROJECT_TOKEN") or None, now)
     raw["repo"] = f"{owner}/{repo}"
     data = build(raw, now, token, owner, repo)
     data["apiCalls"] = generate.API_CALLS["n"]
-    with open(os.path.join(HERE, "backports.html"), encoding="utf-8") as f:
-        # Versioned before the data goes in, as generate.write_site does.
-        page = generate.render(generate.version_assets(f.read(), generate.asset_versions()), data)
     out = os.path.join(args.out, "backports")
-    os.makedirs(out, exist_ok=True)
+    generate.write_page("backports.html", os.path.join(out, "index.html"), data)
     generate.write_assets(args.out)
-    with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
-        f.write(page)
     with open(os.path.join(out, "data.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     if args.raw:

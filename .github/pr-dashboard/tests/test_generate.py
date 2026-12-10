@@ -436,6 +436,16 @@ class ShapeTest(unittest.TestCase):
 
 
 class PeopleTest(unittest.TestCase):
+    def test_queue_rows_repeat_the_reviewer_row(self):
+        """A person's queue entry is the reviewer row minus login and pool (PERSON_ROW_FIELDS): a field added to the
+        reviewer row fails here until it is added to PERSON_ROW_FIELDS or named as left out."""
+        p = g.shape(node(requested=[user("fp1")], reviews=[review(user("fp1"), "COMMENTED", "2026-11-02T00:00:00Z")]),
+                    FP, MT, NOW)
+        row = g.people([p], sorted(FP), sorted(MT))[0]["prs"][0]
+        self.assertEqual(list(row), ["number", *g.PERSON_ROW_FIELDS])
+        self.assertEqual(set(p["reviewers"][0]) - set(g.PERSON_ROW_FIELDS), {"login", "pool"})
+        self.assertEqual({k: row[k] for k in g.PERSON_ROW_FIELDS}, {k: p["reviewers"][0][k] for k in g.PERSON_ROW_FIELDS})
+
     def test_waits_only_over_requested_rows(self):
         n1 = node(number=1, requested=[user("fp1")], events=[(user("fp1"), "2026-11-30T00:00:00Z")])
         n2 = node(number=2, reviews=[review(user("fp1"), "COMMENTED", "2026-12-01T00:00:00Z")])

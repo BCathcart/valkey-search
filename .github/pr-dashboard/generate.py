@@ -40,34 +40,38 @@ SITE_PAGES = (
 # Loaded by every page from <out>/assets/.
 ASSETS = ("shared.css", "shared.js")
 
-# Nested connection sizes. A PR past one of these is flagged as truncated.
+# Nested connection sizes. A PR past REQ_MAX, REVIEWS_MAX, COMMENTS_MAX or EVENTS_MAX is flagged as truncated.
 # Reviews use last:100 (newest kept), not latestReviews: latestReviews drops a
 # person's review once they are re-requested.
 REQ_MAX, REVIEWS_MAX, COMMENTS_MAX, RECENT_MAX, EVENTS_MAX = 30, 100, 100, 50, 100
 # Recent commits read to find who answered a review (merge commits skipped).
 COMMITS_READ = 10
 
+# The fields read for each open PR. backports.py reads its open sweep PRs with the same fields, so their cells match.
+PR_FIELDS = """
+        number title url isDraft createdAt mergeable
+        author { __typename login }
+        reviewRequests(first:%(REQ_MAX)d) { totalCount nodes { requestedReviewer {
+          __typename ... on User { login } ... on Bot { login } } } }
+        reviews(last:%(REVIEWS_MAX)d) { totalCount nodes { author { __typename login } state submittedAt } }
+        comments(first:%(COMMENTS_MAX)d) { totalCount nodes { author { __typename login } authorAssociation body createdAt } }
+        recentComments: comments(last:%(RECENT_MAX)d) { nodes { author { __typename login } createdAt } }
+        recentCommits: commits(last:%(COMMITS_READ)d) { nodes { commit { committedDate author { user { login } } parents { totalCount } } } }
+        commits(last:1) { nodes { commit { committedDate author { user { login } } parents { totalCount }
+          statusCheckRollup { state contexts(first:1) {
+            checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
+        timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT], last:%(EVENTS_MAX)d) { totalCount nodes {
+          ... on ReviewRequestedEvent { createdAt requestedReviewer {
+            __typename ... on User { login } ... on Bot { login } } } } }
+      """ % {"REQ_MAX": REQ_MAX, "REVIEWS_MAX": REVIEWS_MAX, "COMMENTS_MAX": COMMENTS_MAX, "RECENT_MAX": RECENT_MAX,
+             "COMMITS_READ": COMMITS_READ, "EVENTS_MAX": EVENTS_MAX}
+
 PR_QUERY = """
 query($owner:String!, $repo:String!, $cursor:String) {
   repository(owner:$owner, name:$repo) {
     pullRequests(states:OPEN, first:25, after:$cursor, orderBy:{field:CREATED_AT, direction:ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes {
-        number title url isDraft createdAt mergeable
-        author { __typename login }
-        reviewRequests(first:30) { totalCount nodes { requestedReviewer {
-          __typename ... on User { login } ... on Bot { login } } } }
-        reviews(last:100) { totalCount nodes { author { __typename login } state submittedAt } }
-        comments(first:100) { totalCount nodes { author { __typename login } authorAssociation body createdAt } }
-        recentComments: comments(last:50) { nodes { author { __typename login } createdAt } }
-        recentCommits: commits(last:10) { nodes { commit { committedDate author { user { login } } parents { totalCount } } } }
-        commits(last:1) { nodes { commit { committedDate author { user { login } } parents { totalCount }
-          statusCheckRollup { state contexts(first:1) {
-            checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
-        timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT], last:100) { totalCount nodes {
-          ... on ReviewRequestedEvent { createdAt requestedReviewer {
-            __typename ... on User { login } ... on Bot { login } } } } }
-      }
+      nodes {""" + PR_FIELDS + """}
     }
   }
 }"""
@@ -114,6 +118,8 @@ def is_bot(actor):
     # GraphQL drops the "[bot]" suffix; the stems catch apps that post as users.
     return low.endswith("[bot]") or any(s in low for s in BOT_STEMS)
 
+
+# --- fetching -------------------------------------------------------------------
 
 # API requests made by this process (a retry of the same request is not counted again); printed by main().
 API_CALLS = {"n": 0}
@@ -208,6 +214,8 @@ def fetch_pools(token, owner, repo):
     return None
 
 
+# --- small helpers ----------------------------------------------------------------
+
 def trusted(comment):
     """An auto-assign comment counts only from a Bot or a repo owner/member/collaborator."""
     actor = comment.get("author") or {}
@@ -234,148 +242,202 @@ def rnd(x):
     return None if x is None else round(x, 1)
 
 
-def shape(node, fp_pool, mt_pool, now, pools_known=True):
-    num = node["number"]
-    author_actor = node.get("author") or {}
-    author = author_actor.get("login") or "(ghost)"
-    author_kind = "ghost" if not author_actor else ("bot" if is_bot(author_actor) else "user")
+def iso(t):
+    """A datetime as data.json writes times: UTC, whole seconds, with a "Z"."""
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # Track each auto-assign comment's time separately: the first-pass and
-    # maintainer picks can come from different comments.
-    auto_fp = auto_mt = auto_fp_at = auto_mt_at = None
-    for c in node["comments"]["nodes"]:
+
+# --- one PR: its facts and rules ----------------------------------------------
+# shape() assembles a PR's data.json entry from the helpers below, in this order. Each helper reads only its
+# arguments. The rules a maintainer is likely to change: reviewer_pool (auto/manual and pool), approval_state
+# (stale or current approval and its tag), feedback_times and turn (whose turn it is), whose_move (a reviewer
+# row's move) and new_author_activity (the star).
+
+def auto_assignments(comments):
+    """The picks of the reviewer auto-assign comments: {"fp", "fpAt", "mt", "mtAt"} (logins and comment times, None
+    when absent). Only trusted comments count. The first-pass and maintainer picks are kept apart because they can
+    come from different comments; for each, the last comment in the list that names one wins."""
+    auto = {"fp": None, "fpAt": None, "mt": None, "mtAt": None}
+    for c in comments:
         if not trusted(c):
             continue
         body = c.get("body") or ""
         fp, mt = FP_RE.search(body), MT_RE.search(body)
         if fp:
-            auto_fp, auto_fp_at = fp.group(1), c["createdAt"]
+            auto["fp"], auto["fpAt"] = fp.group(1), c["createdAt"]
         if mt:
-            auto_mt, auto_mt_at = mt.group(1), c["createdAt"]
+            auto["mt"], auto["mtAt"] = mt.group(1), c["createdAt"]
+    return auto
 
-    requested = []
-    for r in node["reviewRequests"]["nodes"]:
+
+def requested_reviewers(requests):
+    """Logins GitHub lists as requested reviewers now (reviewRequests nodes), bots and teams left out."""
+    out = []
+    for r in requests:
         rr = r.get("requestedReviewer")
         if rr and rr.get("login") and not is_bot(rr):
-            requested.append(rr["login"])
+            out.append(rr["login"])
+    return out
 
-    # latest: each person's newest review of any kind (for "reviewed N d ago").
-    # standing: their newest APPROVED / CHANGES_REQUESTED / DISMISSED review, or
-    # the newest COMMENTED one when they have none; a comment after an approval
-    # leaves the approval standing. GitHub dismisses a review by changing that
-    # review's own state to DISMISSED (submittedAt unchanged), so a later
-    # approval still outranks it.
-    latest, standing = {}, {}
-    # (time, login, kind) of human activity. Opening the PR counts, so idle <= age.
-    human = [(node["createdAt"], author, "opened")]
-    for r in node["reviews"]["nodes"]:
+
+def human_reviews(reviews):
+    """(login, submittedAt or "", review) of each submitted review by a human: bots and pending reviews left out."""
+    for r in reviews:
         actor = r.get("author")
         if not actor or is_bot(actor) or r.get("state") == "PENDING":
             continue
-        login = actor["login"]
-        at = r.get("submittedAt") or ""
-        if at:
-            human.append((at, login, "review"))
+        yield actor["login"], r.get("submittedAt") or "", r
+
+
+def reviews_by_person(reviews):
+    """(latest, standing), each {login: review}.
+
+    latest: the person's newest review of any kind (for "reviewed N d ago").
+    standing: their newest APPROVED / CHANGES_REQUESTED / DISMISSED review, or the newest COMMENTED one when they have
+    none; a comment after an approval leaves the approval standing. GitHub dismisses a review by changing that review's
+    own state to DISMISSED (submittedAt unchanged), so a later approval still outranks it.
+    """
+    latest, standing = {}, {}
+    for login, at, r in human_reviews(reviews):
         if login not in latest or at >= (latest[login].get("submittedAt") or ""):
             latest[login] = r
         cur = standing.get(login)
         weight = r.get("state") != "COMMENTED"
         if cur is None or (weight, at) >= (cur.get("state") != "COMMENTED", cur.get("submittedAt") or ""):
             standing[login] = r
-    reviewed_by_human = any(login != author for login in latest)
+    return latest, standing
 
+
+def head_commit(node):
+    """The PR's head commit node ({} when GitHub gives none)."""
+    return (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
+
+
+def commit_login(commit, author):
+    """Who a commit counts for: its author's GitHub login, or the PR author when GitHub cannot resolve one
+    (an unlinked email)."""
+    return ((commit.get("author") or {}).get("user") or {}).get("login") or author
+
+
+def is_merge(commit):
+    """A commit with two or more parents is a merge commit (for example the base branch merged in)."""
+    return ((commit.get("parents") or {}).get("totalCount") or 1) > 1
+
+
+def human_activity(node, author):
+    """[(time, login, kind)] of the PR's human activity; kind is "opened", "review", "comment", "commit" or "merge".
+
+    Opening the PR counts, so idle <= age. Comments are the first COMMENTS_MAX and the last RECENT_MAX. The head commit
+    counts, a merge commit too: it sets idle and last activity, but who answered a review is read from commits_read().
+    The list order is opened, reviews, comments, head commit; max() keeps the earliest of equal times.
+    """
+    human = [(node["createdAt"], author, "opened")]
+    human += [(at, login, "review") for login, at, _ in human_reviews(node["reviews"]["nodes"]) if at]
     for c in node["comments"]["nodes"] + node["recentComments"]["nodes"]:
         if c.get("author") and not is_bot(c["author"]):
             human.append((c["createdAt"], c["author"].get("login"), "comment"))
-    commit = (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
-    # The head commit is attributed to its author's GitHub login; when GitHub
-    # cannot resolve one (unlinked email), to the PR author.
-    commit_by = ((commit.get("author") or {}).get("user") or {}).get("login") or author
+    commit = head_commit(node)
     if commit.get("committedDate"):
-        # A head commit with two or more parents is a merge commit: it counts
-        # for idle and last activity. Who answered a review is read from the
-        # recent commits below instead, skipping merge commits.
-        merge = ((commit.get("parents") or {}).get("totalCount") or 1) > 1
-        human.append((commit["committedDate"], commit_by, "merge" if merge else "commit"))
-    human = [(parse_ts(t), who, kind) for t, who, kind in human]
-    # Activity that can answer a review: reviews, comments, opening, and the
-    # newest COMMITS_READ commits that are not merges. (time, login, is_merge)
-    recent = [((c.get("commit") or {})) for c in (node.get("recentCommits") or node["commits"])["nodes"]]
-    commits_read = [(parse_ts(c["committedDate"]),
-                     ((c.get("author") or {}).get("user") or {}).get("login") or author,
-                     ((c.get("parents") or {}).get("totalCount") or 1) > 1)
-                    for c in recent if c.get("committedDate")]
-    answers = [(t, who) for t, who, kind in human if kind not in ("commit", "merge")] \
-        + [(t, who) for t, who, is_merge in commits_read if not is_merge]
-    # Ties keep the earliest entry in the list above (opened, reviews, comments, commit).
-    last_t, last_who, last_kind = max(human, key=lambda h: h[0])
-    last_human = last_t.strftime("%Y-%m-%dT%H:%M:%SZ")
+        human.append((commit["committedDate"], commit_login(commit, author), "merge" if is_merge(commit) else "commit"))
+    return [(parse_ts(t), who, kind) for t, who, kind in human]
 
-    last_request = {}
-    for ev in node["timelineItems"]["nodes"]:
+
+def commits_read(node, author):
+    """[(time, login, is_merge)] of the newest COMMITS_READ commits (recentCommits; the head commit alone when the node
+    has no recentCommits)."""
+    recent = [c.get("commit") or {} for c in (node.get("recentCommits") or node["commits"])["nodes"]]
+    return [(parse_ts(c["committedDate"]), commit_login(c, author), is_merge(c)) for c in recent if c.get("committedDate")]
+
+
+def answers_of(human, commits):
+    """[(time, login)] of the activity that can answer a review: opening, reviews, comments, and the commits read
+    that are not merge commits."""
+    return [(t, who) for t, who, kind in human if kind not in ("commit", "merge")] \
+        + [(t, who) for t, who, merge in commits if not merge]
+
+
+def last_requests(events):
+    """{login: time of their newest review-request event} (the timelineItems nodes)."""
+    last = {}
+    for ev in events:
         login = ((ev or {}).get("requestedReviewer") or {}).get("login")
-        if login and (login not in last_request or parse_ts(ev["createdAt"]) > parse_ts(last_request[login])):
-            last_request[login] = ev["createdAt"]
+        if login and (login not in last or parse_ts(ev["createdAt"]) > parse_ts(last[login])):
+            last[login] = ev["createdAt"]
+    return last
 
-    truncated = []
-    if node["reviewRequests"]["totalCount"] > REQ_MAX:
-        truncated.append("review requests")
-    if node["reviews"]["totalCount"] > REVIEWS_MAX:
-        truncated.append("reviews")
-    if node["comments"]["totalCount"] > COMMENTS_MAX:
-        truncated.append("comments")
-    if node["timelineItems"]["totalCount"] > EVENTS_MAX:
-        truncated.append("request events")
 
-    reviewers = []
+def truncated_lists(node):
+    """The PR's lists that are longer than the query reads (data.json "truncated", the page's "partial data")."""
+    limits = (("reviewRequests", REQ_MAX, "review requests"), ("reviews", REVIEWS_MAX, "reviews"),
+              ("comments", COMMENTS_MAX, "comments"), ("timelineItems", EVENTS_MAX, "request events"))
+    return [name for key, size, name in limits if node[key]["totalCount"] > size]
+
+
+def reviewer_pool(login, auto, fp_pool, mt_pool):
+    """(via, pool) of one reviewer. via: "auto" when an auto-assign comment names them, else "manual". pool:
+    "first-pass" or "maintainer" when the comment picked them as that, or, for a manual reviewer, when the pools
+    file lists them there; else "other"."""
+    via = "auto" if login in (auto["fp"], auto["mt"]) else "manual"
+    if login == auto["fp"] or (via == "manual" and login in fp_pool):
+        return via, "first-pass"
+    if login == auto["mt"] or (via == "manual" and login in mt_pool):
+        return via, "maintainer"
+    return via, "other"
+
+
+def request_since(login, requested, last_request, auto):
+    """When this reviewer's current request started, or None when GitHub does not list them as requested now (or
+    gives no date): their newest request event, or for an auto pick with no event read (older than the newest
+    EVENTS_MAX events) its auto-assign comment."""
+    if login not in requested:
+        return None
+    return last_request.get(login) or (auto["fpAt"] if login == auto["fp"] else None) \
+        or (auto["mtAt"] if login == auto["mt"] else None)
+
+
+def activity_since_review(login, review, answers, commits, author, now):
+    """What others did after this reviewer's latest review:
+    (othersActiveDays, authorActiveDays, mergeSinceReview, activeAfterAuthor, ownActiveDays) of the reviewer row.
+
+    othersActiveDays / authorActiveDays: days since the newest answer by anyone else / by the author after the review.
+    mergeSinceReview: among the commits read, others added merge commits after the review and no other commit.
+    activeAfterAuthor: the reviewer's own newest answer is later than the author's (compared on timestamps, not
+    rounded days, so the move cannot flip between runs). ownActiveDays: days since the reviewer's own newest answer.
+    """
+    own = [t for t, who in answers if who == login]
+    own_days = rnd((now - max(own)).total_seconds() / 86400) if own else None
+    others = author_since = None
+    merge_since = after_author = False
+    if review.get("submittedAt"):
+        rt = parse_ts(review["submittedAt"])
+        after = [(t, who) for t, who in answers if who != login and t > rt]
+        merge_since = any(m and who != login and t > rt for t, who, m in commits) \
+            and not any(not m and who != login and t > rt for t, who, m in commits)
+        others = rnd((now - max(t for t, _ in after)).total_seconds() / 86400) if after else None
+        by_author = [t for t, who in after if who == author]
+        author_since = rnd((now - max(by_author)).total_seconds() / 86400) if by_author else None
+        after_author = bool(by_author and own and max(own) > max(by_author))
+    return others, author_since, merge_since, after_author, own_days
+
+
+def reviewer_rows(author, requested, latest, standing, last_request, auto, answers, commits, fp_pool, mt_pool, now):
+    """The base row of every human reviewer of the PR (requested now, or with a review; never the author), sorted by
+    login. shape() then adds the star, approval and move fields to each row."""
+    rows = []
     for login in sorted({x for x in requested + list(latest) if x and x != author}):
-        via = "auto" if login in (auto_fp, auto_mt) else "manual"
-        review = latest.get(login) or {}
-        status = STATE_MAP.get((standing.get(login) or {}).get("state"), "Pending")
-        if login == auto_fp or (via == "manual" and login in fp_pool):
-            pool = "first-pass"
-        elif login == auto_mt or (via == "manual" and login in mt_pool):
-            pool = "maintainer"
-        else:
-            pool = "other"
-        requested_now = login in requested
-        wait = since = wait_s = None
-        if requested_now:
-            # The last request event; an auto pick with no event (older than the
-            # newest 100 events) falls back to its own auto-assign comment.
-            since = last_request.get(login) or (auto_fp_at if login == auto_fp else None) \
-                or (auto_mt_at if login == auto_mt else None)
-            wait = rnd(days(now, since)) if since else None
-            wait_s = exact_seconds(now, since) if since else None
-        # A COMMENTED review does not clear a pending request on GitHub, so a
-        # current request plus a review is a re-request only when the request
-        # is later than the person's latest review.
-        re_requested = bool(since and review.get("submittedAt")
-                            and parse_ts(since) > parse_ts(review["submittedAt"]))
-        # Latest human activity by anyone else (and by the author) after this
-        # person's latest review.
-        others = author_since = None
-        merge_since = after_author = False
-        own = [t for t, who in answers if who == login]
-        own_days = rnd((now - max(own)).total_seconds() / 86400) if own else None
-        if review.get("submittedAt"):
-            rt = parse_ts(review["submittedAt"])
-            after = [(t, who) for t, who in answers if who != login and t > rt]
-            # Merge commits by others after the review among the commits read,
-            # and no non-merge commit by others ("others" = not this reviewer).
-            merge_since = any(m and who != login and t > rt for t, who, m in commits_read) \
-                and not any(not m and who != login and t > rt for t, who, m in commits_read)
-            others = rnd((now - max(t for t, _ in after)).total_seconds() / 86400) if after else None
-            by_author = [t for t, who in after if who == author]
-            author_since = rnd((now - max(by_author)).total_seconds() / 86400) if by_author else None
-            # Compared on timestamps, not rounded days, so the move cannot flip
-            # between runs.
-            after_author = bool(by_author and own and max(own) > max(by_author))
-        stand = standing.get(login) or {}
-        reviewers.append({
+        via, pool = reviewer_pool(login, auto, fp_pool, mt_pool)
+        review, stand = latest.get(login) or {}, standing.get(login) or {}
+        status = STATE_MAP.get(stand.get("state"), "Pending")
+        since = request_since(login, requested, last_request, auto)
+        # A COMMENTED review does not clear a pending request on GitHub, so a current request plus a review is a
+        # re-request only when the request is later than the person's latest review.
+        re_requested = bool(since and review.get("submittedAt") and parse_ts(since) > parse_ts(review["submittedAt"]))
+        others, author_since, merge_since, after_author, own_days = \
+            activity_since_review(login, review, answers, commits, author, now)
+        rows.append({
             "login": login, "via": via, "pool": pool, "status": status,
             "reviewed": status == "Approved",
-            "requestedNow": requested_now, "waitDays": wait,
+            "requestedNow": login in requested, "waitDays": rnd(days(now, since)) if since else None,
             "lastReviewDays": rnd(days(now, review["submittedAt"])) if review.get("submittedAt") else None,
             "othersActiveDays": others, "authorActiveDays": author_since,
             "requestedAt": since, "reRequested": re_requested, "mergeSinceReview": merge_since, "ownActiveDays": own_days,
@@ -383,48 +445,57 @@ def shape(node, fp_pool, mt_pool, now, pools_known=True):
             "statusDays": rnd(days(now, stand["submittedAt"])) if stand.get("submittedAt") else None,
             "dismissed": stand.get("state") == "DISMISSED",
             # Exact values beside the rounded ones: the standing review's time and the wait in seconds.
-            "statusAt": stand.get("submittedAt") or None, "waitSeconds": wait_s,
+            "statusAt": stand.get("submittedAt") or None, "waitSeconds": exact_seconds(now, since) if since else None,
         })
+    return rows
 
-    # The star on a reviewer's own pill: the PR author was active after that reviewer's latest review. Author
-    # activity is the generator's answers: their comments and reviews, and their non-merge commits among those read.
-    author_acts = [(t, kind) for t, who, kind in human if who == author and kind in ("comment", "review")] \
-        + [(t, "commit") for t, who, is_merge in commits_read if who == author and not is_merge]
-    for r in reviewers:
-        rt = (latest.get(r["login"]) or {}).get("submittedAt")
-        newer = [] if node["isDraft"] or r["dismissed"] or not rt else \
-            [(t, k) for t, k in author_acts if t > parse_ts(rt)]
-        per_kind = {}
-        for t, k in newer:
-            per_kind[k] = max(per_kind.get(k, t), t)
-        ordered = sorted(per_kind.items(), key=lambda kv: kv[1], reverse=True)
-        fmt = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
-        r["newAuthorActivity"] = bool(ordered)
-        r["newAuthorActivityKind"] = ordered[0][0] if ordered else None
-        r["newAuthorActivityAt"] = fmt(ordered[0][1]) if ordered else None
+
+def author_answers(human, commits, author):
+    """[(time, kind)] of the PR author's own answers: their comments and reviews, and their non-merge commits among
+    the commits read ("commit")."""
+    return [(t, kind) for t, who, kind in human if who == author and kind in ("comment", "review")] \
+        + [(t, "commit") for t, who, merge in commits if who == author and not merge]
+
+
+def new_author_activity(review_at, author_acts, draft, dismissed):
+    """The star fields of a reviewer row: the PR author answered (author_answers) after this reviewer's latest review
+    (review_at). Never on a draft, before a first review, or after a dismissed review.
+    Returns {"newAuthorActivity", "newAuthorActivityKind", "newAuthorActivityAt", "newAuthorActivityAlso"}."""
+    newer = [] if draft or dismissed or not review_at else [(t, k) for t, k in author_acts if t > parse_ts(review_at)]
+    per_kind = {}
+    for t, k in newer:
+        per_kind[k] = max(per_kind.get(k, t), t)
+    ordered = sorted(per_kind.items(), key=lambda kv: kv[1], reverse=True)
+    return {
+        "newAuthorActivity": bool(ordered),
+        "newAuthorActivityKind": ordered[0][0] if ordered else None,
+        "newAuthorActivityAt": iso(ordered[0][1]) if ordered else None,
         # The latest of each other kind, newest first: [kind, time].
-        r["newAuthorActivityAlso"] = [[k, fmt(t)] for k, t in ordered[1:]]
+        "newAuthorActivityAlso": [[k, iso(t)] for k, t in ordered[1:]],
+    }
 
-    # Current approval: a standing approval with no non-merge commit (among the commits read) later than it.
-    code_times = [t for t, _, is_merge in commits_read if not is_merge]
-    last_code = max(code_times) if code_times else None
-    for r in reviewers:
-        r["staleApproval"], r["approvalTag"] = False, None
-        if r["status"] == "Approved":
-            if last_code is not None and r["statusAt"] and last_code > parse_ts(r["statusAt"]):
-                r["staleApproval"] = True
-            else:
-                # Without the pools file every current approval is a plain reviewer's.
-                r["approvalTag"] = POOL_TAG[r["pool"]] if pools_known else "reviewer"
-    approvals = [k for k in APPROVAL_TAGS if any(r["approvalTag"] == k for r in reviewers)]
-    feedback = feedback_times(reviewers, latest)
-    author_after = bool(feedback) and any(who == author and t > max(feedback) for t, who in answers)
-    # The latest current maintainer approval, for "no feedback later than that approval".
-    mt_at = max((parse_ts(r["statusAt"]) for r in reviewers if r["approvalTag"] == "maintainer" and r["statusAt"]),
-                default=None)
-    stage = turn(node["isDraft"], feedback, author_after, reviewed_by_human, mt_at,
-                 any(r["status"] == "Changes requested" for r in reviewers))
 
+def approval_state(row, last_code_at, pools_known):
+    """(staleApproval, approvalTag) of a reviewer row: the one place where an approval is stale or current.
+
+    A standing approval is stale when a commit that is not a merge commit (among the commits read; last_code_at is
+    the newest of them, or None) is later than it. A current approval gives the tag of the reviewer's pool (POOL_TAG),
+    or "reviewer" for everyone when the pools file was not read. Any other status: (False, None).
+    """
+    if row["status"] != "Approved":
+        return False, None
+    if last_code_at is not None and row["statusAt"] and last_code_at > parse_ts(row["statusAt"]):
+        return True, None
+    return False, POOL_TAG[row["pool"]] if pools_known else "reviewer"
+
+
+def check_state(commit):
+    """(checks, failedChecks, checksNeedAction) from the head commit's check rollup.
+
+    checks: "pass", "fail", "pending" or "none". failedChecks: the checks and status contexts in a failed state, or
+    None when GitHub gave no counts. checksNeedAction: every unsuccessful check is only waiting for someone to act
+    (for example DCO).
+    """
     roll = commit.get("statusCheckRollup") or {}
     checks = {"SUCCESS": "pass", "FAILURE": "fail", "ERROR": "fail",
               "PENDING": "pending", "EXPECTED": "pending"}.get(roll.get("state"), "none")
@@ -434,14 +505,56 @@ def shape(node, fp_pool, mt_pool, now, pools_known=True):
         failed_checks = sum(x["count"] for x in ctx.get("checkRunCountsByState") or [] if x["state"] in FAILED_RUN_STATES) \
             + sum(x["count"] for x in ctx.get("statusContextCountsByState") or [] if x["state"] in FAILED_CONTEXT_STATES)
         action = sum(x["count"] for x in ctx.get("checkRunCountsByState") or [] if x["state"] == "ACTION_REQUIRED")
-        # Every unsuccessful check is only waiting for someone to act (e.g. DCO).
         needs_action = checks == "fail" and failed_checks > 0 and action == failed_checks
+    return checks, failed_checks, needs_action
+
+
+def shape(node, fp_pool, mt_pool, now, pools_known=True):
+    """One open PR's entry in data.json "prs", from its GraphQL node (PR_FIELDS).
+
+    fp_pool, mt_pool: sets of logins from the pools file; pools_known: False when that file could not be read.
+    now: the generation time. backports.py shapes its open sweep PRs with this too.
+    """
+    author_actor = node.get("author") or {}
+    author = author_actor.get("login") or "(ghost)"
+    auto = auto_assignments(node["comments"]["nodes"])
+    requested = requested_reviewers(node["reviewRequests"]["nodes"])
+    latest, standing = reviews_by_person(node["reviews"]["nodes"])
+    reviewed_by_human = any(login != author for login in latest)
+    human = human_activity(node, author)
+    commits = commits_read(node, author)
+    answers = answers_of(human, commits)
+    last_t, last_who, last_kind = max(human, key=lambda h: h[0])
+    last_human = iso(last_t)
+
+    reviewers = reviewer_rows(author, requested, latest, standing, last_requests(node["timelineItems"]["nodes"]), auto,
+                              answers, commits, fp_pool, mt_pool, now)
+    author_acts = author_answers(human, commits, author)
+    code_times = [t for t, _, merge in commits if not merge]
+    last_code = max(code_times) if code_times else None
+    for r in reviewers:
+        r.update(new_author_activity((latest.get(r["login"]) or {}).get("submittedAt"), author_acts, node["isDraft"],
+                                     r["dismissed"]))
+    for r in reviewers:
+        r["staleApproval"], r["approvalTag"] = approval_state(r, last_code, pools_known)
+
+    # The turn (data.json "stage").
+    approvals = [k for k in APPROVAL_TAGS if any(r["approvalTag"] == k for r in reviewers)]
+    feedback = feedback_times(reviewers, latest)
+    author_after = bool(feedback) and any(who == author and t > max(feedback) for t, who in answers)
+    # The latest current maintainer approval, for "no feedback later than that approval".
+    mt_at = max((parse_ts(r["statusAt"]) for r in reviewers if r["approvalTag"] == "maintainer" and r["statusAt"]),
+                default=None)
+    stage = turn(node["isDraft"], feedback, author_after, reviewed_by_human, mt_at,
+                 any(r["status"] == "Changes requested" for r in reviewers))
+
+    checks, failed_checks, needs_action = check_state(head_commit(node))
     for r in reviewers:
         r["move"], r["moveWhy"] = whose_move(r, node["isDraft"])
 
     return {
-        "number": num, "title": node["title"], "url": node["url"],
-        "author": author, "authorKind": author_kind,
+        "number": node["number"], "title": node["title"], "url": node["url"],
+        "author": author, "authorKind": "ghost" if not author_actor else ("bot" if is_bot(author_actor) else "user"),
         "draft": node["isDraft"], "createdAt": node["createdAt"],
         "lastHumanActivityAt": last_human,
         "lastHuman": {"login": last_who, "kind": last_kind, "isAuthor": last_who == author},
@@ -451,7 +564,7 @@ def shape(node, fp_pool, mt_pool, now, pools_known=True):
         "conflict": node.get("mergeable") == "CONFLICTING",
         "stage": stage, "approvals": approvals,
         "humanReviewed": reviewed_by_human, "reviewers": reviewers,
-        "truncated": truncated,
+        "truncated": truncated_lists(node),
     }
 
 
@@ -537,6 +650,8 @@ def whose_move(r, draft):
     return "unclear", "no standing review and not requested"
 
 
+# --- aggregates: summary, people, authors ------------------------------------------
+
 def median(xs):
     return rnd(statistics.median(xs)) if xs else None
 
@@ -590,8 +705,22 @@ def summarize(prs, now):
     }
 
 
+# The fields of a reviewer row (shape()) that each person's queue repeats (data.json people[].prs, after "number"),
+# in this order. login and pool are left out: the queue entry already says whose queue it is and their pool.
+PERSON_ROW_FIELDS = (
+    "via", "status", "reviewed", "requestedNow", "waitDays", "lastReviewDays", "othersActiveDays", "authorActiveDays",
+    "statusDays", "dismissed", "requestedAt", "reRequested", "mergeSinceReview", "ownActiveDays", "activeAfterAuthor",
+    "statusAt", "waitSeconds", "staleApproval", "approvalTag", "newAuthorActivity", "newAuthorActivityKind",
+    "newAuthorActivityAt", "newAuthorActivityAlso", "move", "moveWhy",
+)
+
+
 def people(prs, fp_pool, mt_pool):
-    """Per-person queues: every PR where the person is a reviewer."""
+    """data.json "people": one queue per reviewer (every PR where they are a reviewer row), first-pass pool first,
+    then the maintainer pool (each in the pools file's order), then everyone else by login.
+
+    fp_pool, mt_pool: the pools file's lists (empty when it was not read).
+    """
     q = {}
     for p in prs:
         for r in p["reviewers"]:
@@ -629,20 +758,7 @@ def people(prs, fp_pool, mt_pool):
             "auto": sum(1 for r in rows.values() if r["via"] == "auto"),
             "manual": sum(1 for r in rows.values() if r["via"] == "manual"),
             "unhealthy": sum(1 for n in awaiting if by_num[n]["checks"] == "fail" or by_num[n]["conflict"]),
-            "prs": [{"number": n, "via": r["via"], "status": r["status"],
-                     "reviewed": r["reviewed"], "requestedNow": r["requestedNow"],
-                     "waitDays": r["waitDays"], "lastReviewDays": r["lastReviewDays"],
-                     "othersActiveDays": r["othersActiveDays"], "authorActiveDays": r["authorActiveDays"],
-                     "statusDays": r["statusDays"], "dismissed": r["dismissed"],
-                     "requestedAt": r["requestedAt"], "reRequested": r["reRequested"],
-                     "mergeSinceReview": r["mergeSinceReview"], "ownActiveDays": r["ownActiveDays"],
-                     "activeAfterAuthor": r["activeAfterAuthor"],
-                     "statusAt": r["statusAt"], "waitSeconds": r["waitSeconds"],
-                     "staleApproval": r["staleApproval"], "approvalTag": r["approvalTag"],
-                     "newAuthorActivity": r["newAuthorActivity"], "newAuthorActivityKind": r["newAuthorActivityKind"],
-                     "newAuthorActivityAt": r["newAuthorActivityAt"], "newAuthorActivityAlso": r["newAuthorActivityAlso"],
-                     "move": r["move"], "moveWhy": r["moveWhy"]}
-                    for n, r in sorted(rows.items(), key=order_key)],
+            "prs": [{"number": n, **{k: r[k] for k in PERSON_ROW_FIELDS}} for n, r in sorted(rows.items(), key=order_key)],
         })
     return out
 
@@ -678,6 +794,8 @@ def authors(prs, now):
     out.sort(key=lambda a: (-a["open"], a["login"].lower(), a["login"]))
     return out
 
+
+# --- the site ---------------------------------------------------------------------
 
 def render(template, data):
     if template.count(PLACEHOLDER) != 1:
@@ -788,29 +906,41 @@ def read_backports(out):
         return None
 
 
+def write_page(template, path, data):
+    """Render one template of this directory with data (render()) and write it to path, creating its directory.
+    The asset references are versioned before the data goes in, so a PR title cannot add or hide a reference."""
+    with open(os.path.join(HERE, template), encoding="utf-8") as f:
+        page = render(version_assets(f.read(), asset_versions()), data)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(page)
+
+
 def write_site(out, data):
     """Write every page, the shared assets and data.json into out. All pages come from the same data."""
-    versions = asset_versions()
     for template, path, keys in SITE_PAGES:
-        with open(os.path.join(HERE, template), encoding="utf-8") as f:
-            # Versioned before the data goes in, so a PR title cannot add or hide a reference.
-            page = render(version_assets(f.read(), versions), {k: data[k] for k in keys})
-        os.makedirs(os.path.dirname(os.path.join(out, path)), exist_ok=True)
-        with open(os.path.join(out, path), "w", encoding="utf-8") as f:
-            f.write(page)
+        write_page(template, os.path.join(out, path), {k: data[k] for k in keys})
     write_assets(out)
     with open(os.path.join(out, "data.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--out", default="_site", help="output directory")
-    args = ap.parse_args()
+def target_repo():
+    """(token, owner, repo) from the environment, as the workflow sets it: GITHUB_TOKEN (the run stops without it)
+    and TARGET_REPO (default valkey-io/valkey-search)."""
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         sys.exit("GITHUB_TOKEN is required")
     owner, repo = os.environ.get("TARGET_REPO", "valkey-io/valkey-search").split("/")
+    return token, owner, repo
+
+
+def main():
+    """The workflow's "Generate site" step: python3 generate.py --out <dir>, after backports.py wrote <dir>/backports."""
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", default="_site", help="output directory")
+    args = ap.parse_args()
+    token, owner, repo = target_repo()
 
     data = build(token, owner, repo, datetime.now(timezone.utc))
     # backports.py runs first with the same --out; its numbers go on the main page.

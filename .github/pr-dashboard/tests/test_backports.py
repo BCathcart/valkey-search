@@ -467,11 +467,20 @@ class Build(unittest.TestCase):
         finally:
             generate.request = old
 
-    def test_pr_fields_match_generate(self):
-        f = bp.pr_fields()
-        self.assertIn("statusCheckRollup", f)
-        self.assertIn("timelineItems", f)
+    def test_open_sweeps_are_read_with_the_review_fields(self):
+        """Open sweep PRs are read by number with generate.PR_FIELDS, the fields shape() reads on the reviewers page."""
+        asked = []
+        bp.build(raw_fixture(), NOW, fetch=lambda nums, fields: asked.append(fields) or fake_fetch(nums, fields))
+        self.assertIn(generate.PR_FIELDS, asked)
+        f = generate.PR_FIELDS
         self.assertEqual(f.count("{"), f.count("}"))
+        self.assertIn("nodes {" + f + "}", generate.PR_QUERY)
+        # The connection sizes in the query are the constants the truncation flags compare with.
+        for conn, size in (("reviewRequests(first:", generate.REQ_MAX), ("reviews(last:", generate.REVIEWS_MAX),
+                           ("comments(first:", generate.COMMENTS_MAX), ("recentComments: comments(last:", generate.RECENT_MAX),
+                           ("recentCommits: commits(last:", generate.COMMITS_READ),
+                           ("timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT], last:", generate.EVENTS_MAX)):
+            self.assertIn(f"{conn}{size})", f)
 
 
 
