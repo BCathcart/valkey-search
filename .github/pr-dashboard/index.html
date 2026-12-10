@@ -55,7 +55,8 @@
           border: 1px solid currentColor; white-space: nowrap; margin: 1px 2px 1px 0; }
   .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
   .info { color: var(--info); } .mute { color: var(--muted); }
-  .pr-title { min-width: 220px; max-width: 520px; }
+  .pr-title { min-width: 180px; max-width: 520px; overflow-wrap: anywhere; }
+  th.wrap-head { white-space: normal; }
   .people-head, details.person > summary { display: grid; gap: 8px; align-items: center;
      grid-template-columns: minmax(130px, 1.4fr) repeat(7, minmax(60px, 1fr)); }
   .people-head { padding: 0 12px 0 26px; font-size: 12px; color: var(--muted); font-weight: 600; }
@@ -68,7 +69,8 @@
   .who { font-weight: 600; overflow-wrap: anywhere; }
   .stat b { font-size: 15px; }
   .stat .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  details.person .inner { padding: 0 12px 10px; background: var(--bg); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
+  details.person .inner { padding: 0 0 10px; background: var(--bg); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
+  details.person .inner > p { padding: 0 12px; }  /* the table gets the full width, like All open PRs */
   .filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; align-items: center; }
   input, select { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; max-width: 100%; }
   input[type=search] { width: 280px; }
@@ -114,12 +116,12 @@
 <details class="legend"><summary>What do these columns mean?</summary><dl>
   <dt>Awaiting</dt><dd>PRs on this person's queue that they have not approved. An approver who is re-requested is not counted as awaiting; their "&lt;login&gt;'s review" pill reads "approved, re-requested".</dd>
   <dt>Requested now</dt><dd>Awaiting PRs where GitHub lists them as a requested reviewer right now.</dd>
-  <dt>Oldest / median wait</dt><dd>Days since their latest review request, or their auto-assign comment when no request event was read, over awaiting, requested-now, non-draft PRs with a known date.</dd>
+  <dt>Oldest / median wait</dt><dd>Time since their latest review request, or their auto-assign comment when no request event was read, over awaiting, requested-now, non-draft PRs with a known date.</dd>
   <dt>Auto / manual</dt><dd>Auto: named by the reviewer auto-assign comment. Manual: requested or reviewing some other way.</dd>
   <dt>Failing / conflicted</dt><dd>Awaiting PRs whose CI is failing or that have a merge conflict.</dd>
-  <dt>Expanded rows</dt><dd>The same columns as All open PRs (PR, Title, Author, Age, Idle, Checks, Stage), plus &lt;login&gt;'s review (named after the reviewer, for example "Aksha1812's review"), Waiting (d) and Other reviewers.</dd>
+  <dt>Expanded rows</dt><dd>The same columns as All open PRs (PR, Title, Author, Age, Idle, Checks, Stage), plus &lt;login&gt;'s review (named after the reviewer, for example "Aksha1812's review") and Other reviewers.</dd>
+  <dt>Durations</dt><dd>Every age, idle time, wait and "N ago" on the page is shown in whole hours under a day ("5h", "&lt;1h" under an hour), then whole days ("1d", "120d"), both rounded down.</dd>
   <dt>&lt;login&gt;'s review</dt><dd>The column named after the reviewer. One pill for this person's standing review: not reviewed, commented, changes requested, approved or dismissed, with ", re-requested" added when GitHub lists them as requested now and that request (or their auto-assign comment, when no request event was read) is later than their latest review. Hover it for the time of that review (for a dismissed review, when it was submitted), when they were requested, and whether they were auto-assigned or assigned manually.</dd>
-  <dt>Waiting (d)</dt><dd>For PRs where GitHub lists them as requested now: days since their latest review request, or their auto-assign comment when no request event was read; "?" when no date was read. "&ndash;" when they are not requested now.</dd>
   <dt>Other reviewers</dt><dd>Every other reviewer on the PR, shown as in the Reviewers column of All open PRs; "none" when there is no other.</dd>
   <dt>Stage</dt><dd>Draft, Ready to review, Changes requested (a pool reviewer asked for changes), Ready for maintainer (a first-pass reviewer approved), Approved by maintainer (a maintainer-pool reviewer's standing review is an approval and no pool reviewer requested changes).</dd>
   <dt>CI pills</dt><dd>CI passing, CI failing, CI running, no CI: GitHub's check rollup for the head commit. CI failing (N): N unsuccessful checks (failed, timed out, cancelled, startup failure or action required, plus failed or errored status contexts). CI needs action (N): every unsuccessful check is waiting for someone to act (for example DCO); still counted as failing CI in the cards and filters.</dd>
@@ -141,8 +143,8 @@
     <th class="num" data-k="number"><button type="button">PR</button></th>
     <th data-k="title"><button type="button">Title</button></th>
     <th data-k="author"><button type="button">Author</button></th>
-    <th class="num" data-k="ageDays"><button type="button">Age (d)</button></th>
-    <th class="num" data-k="idleSort"><button type="button">Idle (d)</button></th>
+    <th class="num" data-k="ageDays"><button type="button">Age</button></th>
+    <th class="num" data-k="idleSort"><button type="button">Idle</button></th>
     <th data-k="reviewersText"><button type="button">Reviewers</button></th>
     <th data-k="checksRank"><button type="button">Checks</button></th>
     <th data-k="stageRank"><button type="button">Stage</button></th>
@@ -156,8 +158,8 @@
 const DATA = /*__DATA__*/null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const d1 = x => x == null ? "-" : (x < 10 ? x.toFixed(1) : String(Math.round(x)));
-const dd = x => x == null ? "-" : d1(x) + "d";
+// Every duration on the page: whole hours under a day, then whole days, rounded down; "<1h" under an hour.
+const dur = x => { if (x == null) return "-"; const h = x * 24; return h < 1 ? "<1h" : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(x)}d`; };
 const STAGE_ORDER = ["draft", "review", "changes", "maintainer", "approved"];
 const STAGE_CLASS = {draft: "mute", review: "info", changes: "bad", maintainer: "warn", approved: "ok"};
 const STATUS = {"Approved": ["ok", "approved"], "Changes requested": ["bad", "changes requested"], "Commented": ["info", "commented"], "Pending": ["mute", "not reviewed"]};
@@ -195,8 +197,8 @@ function reviewerCell(p, skip) {
 // Cells shared by the All open PRs table and every per-reviewer table, so the two cannot drift.
 const prCells = p => ({
   pr: `<td class="num">${prLink(p)}</td>`, title: `<td class="pr-title">${esc(p.title)}${truncCell(p)}</td>`,
-  author: `<td>${person(p.author, p.authorKind)}</td>`, age: `<td class="num">${d1(p.ageDays)}</td>`,
-  idle: `<td class="num">${d1(p.idleDays)}</td>`, checks: `<td>${checksCell(p)}</td>`, stage: `<td>${stageCell(p)}</td>`,
+  author: `<td>${person(p.author, p.authorKind)}</td>`, age: `<td class="num">${dur(p.ageDays)}</td>`,
+  idle: `<td class="num">${dur(p.idleDays)}</td>`, checks: `<td>${checksCell(p)}</td>`, stage: `<td>${stageCell(p)}</td>`,
 });
 const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Only part of this PR's ${esc(p.truncated.join(", "))} was read">partial data</span>` : "";
 
@@ -217,15 +219,15 @@ setInterval(freshness, 60000);
 
 const cards = [
   [S.open, "open PRs"],
-  [dd(S.medianAge), "median age"],
-  [S.oldest ? `<a href="${esc(S.oldest.url)}">${dd(S.oldest.ageDays)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
+  [dur(S.medianAge), "median age"],
+  [S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageDays)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
   [S.noHumanReview, "no human review (non-draft)"],
   [S.failing, `failing CI (${S.failingAndConflict} also conflicted)`],
   [S.conflicts, "merge conflicts" + (S.mergePending ? ` (+${S.mergePending} pending)` : "") + ` (${S.failingAndConflict} also failing CI)`],
   [S.drafts, "drafts"],
   [S.stages.maintainer, "ready for maintainer"],
   [S.stages.approved, "approved by maintainer"],
-  [dd(S.medianIdleHuman), "median idle (human)"],
+  [dur(S.medianIdleHuman), "median idle (human)"],
 ];
 $("cards").innerHTML = cards.map(([v, k]) => `<div class="card" role="group" aria-label="${esc(k)}"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`).join("");
 
@@ -248,16 +250,16 @@ $("idle").innerHTML = `<div class="stack" role="img" aria-label="${IDLE.map(([k,
     <div class="track"><div class="fill" style="width:${100 * R[k] / Math.max(1, S.open)}%;background:var(--${c})"></div></div><div class="n">${R[k]}</div></div>`).join("")
   + `<div class="bar total"><div>Total</div><div></div><div class="n">${rangeSum}</div></div>`;
 $("idleNote").textContent = `Each open PR is in exactly one range, so the ranges add up to the ${S.open} open PRs. `
-  + `More than 14 days: ${S.idleHuman[">14d"]}. Idle = days since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.`;
+  + `More than 14 days: ${S.idleHuman[">14d"]}. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.`;
 
 // Reviewer queues.
-const ago = x => x == null ? "" : ` ${d1(x)}d ago`;
+const ago = x => x == null ? "" : ` ${dur(x)} ago`;
 function reviewStatus(r) {
   if (r.status === "Approved") return ["ok", "Approved" + ago(r.statusDays)];
   if (r.status === "Changes requested") return ["bad", "Changes requested" + ago(r.statusDays)];
   if (r.status === "Commented") return ["info", "Commented" + ago(r.statusDays)];
   // The query reads when the dismissed review was submitted, not when it was dismissed.
-  if (r.dismissed) return ["mute", "Review dismissed" + (r.statusDays == null ? "" : ` (submitted ${d1(r.statusDays)}d ago)`)];
+  if (r.dismissed) return ["mute", "Review dismissed" + (r.statusDays == null ? "" : ` (submitted ${dur(r.statusDays)} ago)`)];
   return ["mute", "Not reviewed yet"];
 }
 function requestText(r) {
@@ -267,25 +269,21 @@ function requestText(r) {
     if (r.reRequested) return `re-requested${ago(r.waitDays)}`;
     return `requested${ago(r.waitDays)}` + (r.lastReviewDays != null ? ", not after their latest review" : "");
   }
-  return r.reviewed ? "" : "no later request listed";
+  return r.reviewed ? "" : "not requested now";
 }
 // Their review: one pill (revLabel) in the Reviewers-column style; the detail is its tooltip.
 function theirReviewCell(r) {
   const tip = [reviewStatus(r)[1], requestText(r), r.via === "auto" ? "auto-assigned" : "assigned manually"].filter(Boolean).join(" \u00b7 ");
   return `<td><span class="pill ${STATUS[r.status][0]}" title="${esc(tip)}">${revLabel(r)}</span></td>`;
 }
-function waitingCell(r) {
-  if (!r.requestedNow) return `<td class="num"><span class="mute">\u2013</span></td>`;
-  if (r.waitDays == null) return `<td class="num"><span class="mute" title="requested, date unknown">?</span></td>`;
-  return `<td class="num">${d1(r.waitDays)}</td>`;
-}
 // Per-reviewer header: the review column is named after the reviewer ("<login>'s review").
-const personHead = login => ["PR", "Title", "Author", "Age (d)", "Idle (d)", `${esc(login)}'s review`, "Waiting (d)", "Other reviewers", "Checks", "Stage"];
-const NUM_HEAD = new Set(["PR", "Age (d)", "Idle (d)", "Waiting (d)"]);
+const personHead = login => ["PR", "Title", "Author", "Age", "Idle", `${esc(login)}'s review`, "Other reviewers", "Checks", "Stage"];
+const NUM_HEAD = new Set(["PR", "Age", "Idle"]);
+const REVIEW_COL = 5;  // the "<login>'s review" header may wrap so the column is as wide as its pills
 function personHtml(u) {
   const rows = u.prs.map(r => {
     const p = prByNum[r.number], c = prCells(p);
-    return `<tr>${c.pr}${c.title}${c.author}${c.age}${c.idle}${theirReviewCell(r)}${waitingCell(r)}<td>${reviewerCell(p, u.login)}</td>${c.checks}${c.stage}</tr>`;
+    return `<tr>${c.pr}${c.title}${c.author}${c.age}${c.idle}${theirReviewCell(r)}<td>${reviewerCell(p, u.login)}</td>${c.checks}${c.stage}</tr>`;
   }).join("");
   const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span class="lbl">${label}</span></div>`;
   const waitNote = u.unknownWait ? ` (${u.unknownWait} with no request date)` : "";
@@ -293,14 +291,14 @@ function personHtml(u) {
       <div class="who">${esc(u.login)}</div>
       ${stat("awaiting", u.awaiting, u.awaiting >= 20 ? "bad" : u.awaiting >= 10 ? "warn" : "")}
       ${stat("requested now", u.requestedNow)}
-      ${stat("oldest wait", dd(u.oldestWait))}
-      ${stat("median wait", dd(u.medianWait))}
+      ${stat("oldest wait", dur(u.oldestWait))}
+      ${stat("median wait", dur(u.medianWait))}
       ${stat("auto", u.auto)}${stat("manual", u.manual)}
       ${stat("failing / conflicted", u.unhealthy, u.unhealthy ? "bad" : "")}
     </summary><div class="inner">
       <p><a href="https://github.com/${esc(DATA.repo)}/pulls?q=${encodeURIComponent("is:open is:pr review-requested:" + u.login)}">Open ${esc(u.login)}'s review requests on GitHub</a>
         (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${u.total} PRs on their queue</p>
-      <div class="wrap"><table class="ptable" aria-label="${esc(u.login)}'s PRs"><thead><tr>${personHead(u.login).map(h => `<th${NUM_HEAD.has(h) ? ' class="num"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="wrap"><table class="ptable" aria-label="${esc(u.login)}'s PRs"><thead><tr>${personHead(u.login).map((h, i) => `<th${NUM_HEAD.has(h) ? ' class="num"' : i === REVIEW_COL ? ' class="wrap-head"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
     </div></details>`;
 }
 const POOL_TITLE = {"first-pass": "First-pass pool", maintainer: "Maintainer pool", other: "Not in a pool"};
@@ -352,7 +350,7 @@ for (const th of heads) {
 }
 ["q", "fStage", "fChecks", "fDraft"].forEach(id => $(id).addEventListener("input", render));
 render();
-$("foot").innerHTML = `Age = days since the PR was opened. Idle = days since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
+$("foot").innerHTML = `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
   ${S.truncated ? `${S.truncated} PRs have more data than one query reads and are marked "partial data". ` : ""}
   Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="data.json">data.json</a>.`;
 </script>

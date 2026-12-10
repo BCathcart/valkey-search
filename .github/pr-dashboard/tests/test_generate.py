@@ -523,23 +523,21 @@ def _page_js(names):
     return "\n".join(src)
 
 
-LAYOUT_FNS = ("esc", "d1", "STAGE_CLASS", "STATUS", "person", "prLink", "CHECKS", "checksCell", "stageCell", "revLabel",
+LAYOUT_FNS = ("esc", "dur", "STAGE_CLASS", "STATUS", "person", "prLink", "CHECKS", "checksCell", "stageCell", "revLabel",
               "reviewerCell", "prCells", "truncCell", "ago", "reviewStatus", "requestText", "theirReviewCell",
-              "waitingCell", "personHead", "NUM_HEAD")
+              "personHead", "NUM_HEAD")
 
 
 def layout(items):
     """Run the page's own cell functions in node. items: [(row, pr, login)].
 
-    Returns, per item, this reviewer's review pill (class, text, tooltip), the Waiting cell, the
+    Returns, per item, this reviewer's review pill (class, text, tooltip), the
     Other reviewers cell, the shared cells, and the per-reviewer header for that login."""
     js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(LAYOUT_FNS) + """
 const items = JSON.parse(process.argv[1]);
 console.log(JSON.stringify(items.map(([r, p, login]) => {
   const pill = theirReviewCell(r).match(/<span class="pill (\\w+)" title="([^"]*)">([^<]*)<\\/span>/);
-  const wait = waitingCell(r);
-  return {cls: pill[1], tip: pill[2], label: pill[3], waiting: wait.replace(/<[^>]*>/g, ""),
-          waitingTitle: (wait.match(/title="([^"]*)"/) || [])[1] || null, others: reviewerCell(p, login),
+  return {cls: pill[1], tip: pill[2], label: pill[3], others: reviewerCell(p, login),
           shared: prCells(p), head: personHead(login)};
 })));"""
     out = subprocess.run(["node", "-e", js, json.dumps(items)], capture_output=True, text=True, check=True)
@@ -670,26 +668,22 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual((r["move"], r["moveWhy"]), ("unclear", "review dismissed; GitHub still lists them as requested"))
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_rendered_per_reviewer_cells(self):
         ev = lambda *ts: [(user("fp1"), t) for t in ts]
         AP = self.AP
         cases = [
             ("not reviewed, requested", dict(requested=[user("fp1"), user("mt1")], events=ev("2026-11-30T00:00:00Z")),
-             dict(cls="mute", label="not reviewed", tip="Not reviewed yet \u00b7 requested 10d ago \u00b7 assigned manually",
-                  waiting="10", waitingTitle=None)),
+             dict(cls="mute", label="not reviewed", tip="Not reviewed yet \u00b7 requested 10d ago \u00b7 assigned manually")),
             ("commented, re-requested", dict(requested=[user("fp1")], reviews=[review(user("fp1"), "COMMENTED", AP)],
                                               events=ev("2026-11-25T00:00:00Z")),
              dict(cls="info", label="commented, re-requested",
-                  tip="Commented 20d ago \u00b7 re-requested 15d ago \u00b7 assigned manually", waiting="15", waitingTitle=None)),
+                  tip="Commented 20d ago \u00b7 re-requested 15d ago \u00b7 assigned manually")),
             ("approved", dict(reviews=[review(user("fp1"), "APPROVED", AP)]),
-             dict(cls="ok", label="approved", tip="Approved 20d ago \u00b7 assigned manually", waiting="\u2013", waitingTitle=None)),
+             dict(cls="ok", label="approved", tip="Approved 20d ago \u00b7 assigned manually")),
             ("dismissed", dict(reviews=[review(user("fp1"), "DISMISSED", "2026-11-03T00:00:00Z")]),
-             dict(cls="mute", label="dismissed", tip="Review dismissed (submitted 37d ago) \u00b7 no later request listed \u00b7 assigned manually",
-                  waiting="\u2013", waitingTitle=None)),
+             dict(cls="mute", label="dismissed", tip="Review dismissed (submitted 37d ago) \u00b7 not requested now \u00b7 assigned manually")),
             ("requested, no date", dict(requested=[user("fp1")]),
-             dict(cls="mute", label="not reviewed", tip="Not reviewed yet \u00b7 requested, date unknown \u00b7 assigned manually",
-                  waiting="?", waitingTitle="requested, date unknown")),
+             dict(cls="mute", label="not reviewed", tip="Not reviewed yet \u00b7 requested, date unknown \u00b7 assigned manually")),
         ]
         items = []
         for _, kw, _ in cases:
@@ -707,10 +701,53 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual(got[1]["others"], '<span class="mute">none</span>')
         # Headers: ten columns, the review column named after the reviewer.
         heads = layout([(items[0][0], items[0][1], "Aksha1812"), (items[0][0], items[0][1], "allenss-amazon")])
-        base = ["PR", "Title", "Author", "Age (d)", "Idle (d)", None, "Waiting (d)", "Other reviewers", "Checks", "Stage"]
+        base = ["PR", "Title", "Author", "Age", "Idle", None, "Other reviewers", "Checks", "Stage"]
         for o, login in zip(heads, ("Aksha1812", "allenss-amazon")):
             self.assertEqual(o["head"], [h or f"{login}'s review" for h in base])
         self.assertEqual(layout([(items[0][0], items[0][1], "<b>x</b>")])[0]["head"][5], "&lt;b&gt;x&lt;/b&gt;'s review")
+
+class DurationTest(unittest.TestCase):
+    """One formatter for every duration: whole hours under a day, then whole days, rounded down."""
+    DECIMAL = re.compile(r"\d\.\d+\s*[dh]\b")
+
+    def run_js(self, body):
+        js = f"const L = {json.dumps(g.STAGES)};\n" + _page_js(LAYOUT_FNS) + "\n" + body
+        return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_formatter(self):
+        got = self.run_js("console.log(JSON.stringify([0.01, 0.2, 0.999, 1.0, 1.9, 120.4, null, 0].map(dur)));")
+        self.assertEqual(got, ["<1h", "4h", "23h", "1d", "1d", "120d", "-", "<1h"])
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_no_decimal_duration_rendered(self):
+        # A row with fractional ages, a review 1.1 days old and a request 0.3 days old.
+        p = g.shape(node(requested=[user("fp1")], reviews=[review(user("fp1"), "COMMENTED", "2026-12-08T21:36:00Z")],
+                         events=[(user("fp1"), "2026-12-09T16:48:00Z")], created="2026-12-08T12:00:00Z",
+                         committed="2026-12-08T12:00:00Z"), FP, MT, NOW)
+        row = g.people([p], sorted(FP), sorted(MT))[0]["prs"][0]
+        self.assertTrue(row["statusDays"] % 1 and row["waitDays"] % 1)  # the data is fractional
+        got = self.run_js(f"""const p = {json.dumps(p)}, r = {json.dumps(row)};
+const c = prCells(p);
+console.log(JSON.stringify({{row: Object.values(c).join("") + theirReviewCell(r), cards: [dur(56.2), dur(0.4), dur(21.7)],
+  summary: [dur(118.9), dur(0.6), dur(null)]}}));""")
+        text = got["row"] + " ".join(got["cards"] + got["summary"])
+        self.assertIsNone(self.DECIMAL.search(text), text)
+        self.assertIn("Commented 1d ago", got["row"])
+        self.assertIn("re-requested 7h ago", got["row"])
+        self.assertEqual(got["cards"], ["56d", "9h", "21d"])
+        self.assertEqual(got["summary"], ["118d", "14h", "-"])
+
+    def test_every_duration_goes_through_the_formatter(self):
+        with open(os.path.join(g.HERE, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        for expr in ("dur(S.medianAge)", "dur(S.oldest.ageDays)", "dur(S.medianIdleHuman)", "dur(u.oldestWait)",
+                     "dur(u.medianWait)", "dur(p.ageDays)", "dur(p.idleDays)", "${dur(x)} ago", "${dur(r.statusDays)} ago"):
+            self.assertIn(expr, page)
+        self.assertNotRegex(page, r"\bd1\(|\bdd\(|toFixed")
+        self.assertIn('<button type="button">Age</button>', page)
+        self.assertIn('<button type="button">Idle</button>', page)
+
 
 class RenderTest(unittest.TestCase):
     TEMPLATE = "<html><script>const DATA = /*__DATA__*/null;</script></html>"
@@ -734,14 +771,14 @@ class RenderTest(unittest.TestCase):
             page = f.read()
         for label in ("CI passing", "CI failing", "CI running", "no CI", "merge conflict", "merge check pending",
                       "Not reviewed yet", "What do these columns mean?", "assigned manually", "not after their latest review",
-                      "unsuccessful checks", ", re-requested", "no later request listed", "requested, date unknown",
-                      "&lt;login&gt;'s review", "<dt>Waiting (d)</dt>", "<dt>Other reviewers</dt>",
+                      "unsuccessful checks", ", re-requested", "not requested now", "requested, date unknown",
+                      "&lt;login&gt;'s review", "<dt>Durations</dt>", "<dt>Other reviewers</dt>",
                       "over awaiting, requested-now, non-draft PRs with a known date.",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action",
                       "Within each panel, categories do not overlap: every PR is in one stage and one idle range."):
             self.assertIn(label, page)
         for old in ('"passing"', '"failing"', '"Done"', 'Every check', "merge of the base branch", "before their latest review",
-                    "Next move", "On the PR", "No action", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
+                    "Next move", "On the PR", "No action", "Waiting", "(d)", "no later request listed", "d1(", "dd(", "toFixed", "(this reviewer)", "<dt>Pull request</dt>", "<dt>Their review</dt>",
                     "nothing more asked of them", '"Review dismissed" + ago(', 'stage and idle panels below do not overlap',
                     '"running"', ">conflict<", "merge pending<", "<th>Reviewed</th>", "whose move it is"):
             self.assertNotIn(old, page)
