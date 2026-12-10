@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>valkey-search backports</title>
+<style>
+  /* SHARED-BEGIN: copied from index.html at 158b7d0 (variables, page, cards, tables, pills, filters, legend). */
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --card: #f6f8fa;
+    --link: #0969da; --ok: #1a7f37; --bad: #cf222e; --warn: #9a6700; --info: #8250df;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --card: #151b23;
+      --link: #4493f8; --ok: #3fb950; --bad: #f85149; --warn: #d29922; --info: #ab7df8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  a { color: var(--link); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  p a, footer a { text-decoration: underline; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 32px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .stale { color: var(--bad); font-weight: 600; margin: 0 0 12px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 10px; }
+  .card .v { font-size: 24px; font-weight: 600; }
+  .card .k { color: var(--muted); font-size: 11px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  th button { all: unset; cursor: pointer; }
+  th button:hover { color: var(--fg); }
+  th button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  th[aria-sort=ascending] button::after { content: " \25B2"; }
+  th[aria-sort=descending] button::after { content: " \25BC"; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .wrap { overflow-x: auto; }
+  .pill { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 12px; line-height: 18px;
+          border: 1px solid currentColor; white-space: nowrap; margin: 1px 2px 1px 0; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  .info { color: var(--info); } .mute { color: var(--muted); }
+  .pr-title { min-width: 110px; max-width: 520px; overflow-wrap: anywhere; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; align-items: center; }
+  input, select { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; max-width: 100%; }
+  input[type=search] { width: 280px; }
+  .count { color: var(--muted); margin-left: auto; }
+  .legend { margin: 4px 0 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+  .legend summary { cursor: pointer; font-weight: 600; }
+  .legend summary:focus-visible { outline: 2px solid var(--link); }
+  .legend dl { margin: 6px 0 2px; display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; }
+  .legend dt { font-weight: 600; }
+  .legend dd { margin: 0; color: var(--muted); }
+  footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
+  @media (max-width: 760px) {
+    body { padding: 12px; }
+    input[type=search] { width: 100%; }
+    .legend dl { grid-template-columns: 1fr; }
+    .legend dd { margin-bottom: 4px; }
+    .pr-title { min-width: 0; }
+    .count { margin-left: 0; }
+  }
+  /* SHARED-END */
+  .relcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .rel h3 { margin: 0 0 6px; font-size: 15px; }
+  .rel dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; }
+  .rel dt { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+  .rel dd { margin: 0; color: var(--muted); font-size: 12px; line-height: 20px; }
+  .note { margin: 0 0 12px; }
+  .srcs { max-width: 420px; }
+</style>
+</head>
+<body>
+<h1>valkey-search backports</h1>
+<p class="sub" id="sub"></p>
+<p class="stale" id="stale" role="alert" hidden></p>
+<p class="note warn" id="boardNote" hidden></p>
+
+<div class="relcards" id="cards"></div>
+<p class="sub" style="margin:8px 0 0;font-size:12px">Each release card counts source PRs for that release only; a PR marked for two releases is counted once in each. Within a card the state counts do not overlap: every source PR for that release is in exactly one state.</p>
+
+<h2>Waiting to be backported</h2>
+<p class="sub">Every source PR that is marked for a release, or that a sweep listed, and is not yet on the release branch through a merged sweep or marked Done. A PR marked for two releases has one row per release, so rows are (PR, release) pairs, not distinct PRs.</p>
+<details class="legend"><summary>What do these columns and pills mean?</summary><dl>
+  <dt>Merged</dt><dd>Time since the source PR was merged into main, from GitHub's PR data.</dd>
+  <dt>Target release</dt><dd>The release branch: the project board the card is on, or the base branch of the sweep PR that listed it.</dd>
+  <dt>waiting</dt><dd>Its card on the release's project board has Status "To be backported" and no open sweep lists it yet. Needs the boards (see the note at the top when they were not read).</dd>
+  <dt>in open sweep #N</dt><dd>Listed under "Applied" in the body of open sweep PR #N: the cherry-pick is on the sweep branch and waits for that PR to merge.</dd>
+  <dt>needs attention</dt><dd>Listed under "Needs attention" in a sweep body: the bot could not apply it (for example a conflict it could not resolve, or a failed build). The tooltip has the bot's outcome and reason.</dd>
+  <dt>skipped</dt><dd>Listed under "Skipped" in a sweep body: the cherry-pick makes no change on this branch, so the bot made no commit. The tooltip has the reason.</dd>
+  <dt>reverted</dt><dd>It went in with a merged sweep that was later reverted by a merged "Revert" PR, and no later merged sweep carried it again.</dd>
+  <dt>sweep closed</dt><dd>Its only listing under "Applied" is in a sweep PR that was closed without merging, and it is not marked on the board now.</dd>
+  <dt>Not in this table</dt><dd>Source PRs that a merged sweep carried (see Recently backported), and PRs a sweep listed whose card now says "Done" though no merged sweep carried them (the release card counts them as "card Done"; usually a backport by hand).</dd>
+  <dt>marked</dt><dd>In the tooltip: whether its card on the board says "To be backported" right now. The bot moves a card to "Done" within about an hour after its commit reaches the release branch.</dd>
+  <dt>Durations</dt><dd>Exact time from the event to the page's generation time (the "Generated" line), cut down to whole hours under a day ("4h", "&lt;1h"), then whole days ("12d").</dd>
+</dl></details>
+<div class="filters">
+  <input type="search" id="q" aria-label="Filter by number, title or author" placeholder="Filter: #number, title or author">
+  <select id="fRel" aria-label="Release branch"><option value="">Any release</option></select>
+  <select id="fState" aria-label="State"><option value="">Any state</option></select>
+  <span class="count" id="count" aria-live="polite"></span>
+</div>
+<div class="wrap"><table id="rows">
+  <thead><tr>
+    <th class="num" data-k="number"><button type="button">PR</button></th>
+    <th data-k="title"><button type="button">Title</button></th>
+    <th data-k="author"><button type="button">Author</button></th>
+    <th class="num" data-k="mergedSort"><button type="button">Merged</button></th>
+    <th data-k="relSort"><button type="button">Target release</button></th>
+    <th data-k="stateRank"><button type="button">State</button></th>
+  </tr></thead>
+  <tbody></tbody>
+</table></div>
+
+<h2>Open sweep PRs</h2>
+<p class="sub">Open "[backport] Backport sweep for &lt;release&gt;" PRs by the bot, in the same cells as the All open PRs table of the reviewers page. Source PRs: how many the body lists under Applied (and under Needs attention or Skipped).</p>
+<div class="wrap"><table id="open">
+  <thead><tr><th class="num">PR</th><th>Release</th><th>Title</th><th class="num">Age</th><th class="num">Idle</th><th>Reviewers</th><th>Checks</th><th>Stage</th><th>Source PRs</th></tr></thead>
+  <tbody></tbody>
+</table></div>
+
+<h2>Recently backported</h2>
+<p class="sub" id="recentSub"></p>
+<div class="wrap"><table id="recent">
+  <thead><tr><th class="num">Sweep</th><th>Release</th><th class="num">Merged</th><th>Source PRs (Applied)</th></tr></thead>
+  <tbody></tbody>
+</table></div>
+
+<footer id="foot"></footer>
+
+<script>
+const DATA = /*__DATA__*/null;
+/* SHARED-BEGIN: copied from index.html at 158b7d0 (esc, since, dur, the PR cells). */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const GEN = Date.parse(DATA.generatedAtIso);
+const since = ts => { const t = ts ? Date.parse(ts) : NaN; return Number.isNaN(t) ? null : (GEN - t) / 1000; };
+const dur = s => { if (s == null || Number.isNaN(s)) return "-"; const h = s / 3600; return h < 1 ? "<1h" : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(h / 24)}d`; };
+const STAGE_CLASS = {draft: "mute", review: "info", changes: "bad", maintainer: "warn", approved: "ok"};
+const STATUS = {"Approved": ["ok", "approved"], "Changes requested": ["bad", "changes requested"], "Commented": ["info", "commented"], "Pending": ["mute", "not reviewed"]};
+const L = DATA.stageLabels;
+const person = (l, kind) => kind === "user" ? `<a href="https://github.com/${encodeURIComponent(l)}">${esc(l)}</a>` : esc(l);
+const prLink = p => `<a href="${esc(p.url)}">#${p.number}</a>`;
+const CHECKS = {
+  pass: ["ok", "CI passing", "GitHub reports the head commit's check rollup as successful"],
+  fail: ["bad", "CI failing", "GitHub reports the head commit's check rollup as failing"],
+  pending: ["warn", "CI running", "GitHub reports the head commit's check rollup as pending"],
+  none: ["mute", "no CI", "GitHub reports no check rollup for the head commit"],
+};
+function checksCell(p) {
+  const [cls, label, tip] = CHECKS[p.checks];
+  const n = p.checks === "fail" && p.failedChecks ? p.failedChecks : 0;
+  let h;
+  if (n && p.checksNeedAction)
+    h = `<span class="pill warn" title="${n} check${n > 1 ? "s are" : " is"} waiting for someone to act (for example DCO or a workflow approval). The PR is still counted under failing CI in the cards and filters.">CI needs action (${n})</span>`;
+  else
+    h = `<span class="pill ${cls}" title="${n ? `${n} check${n > 1 ? "s" : ""} failed, timed out, ${n > 1 ? "were" : "was"} cancelled or need${n > 1 ? "" : "s"} action` : tip}">${label}${n ? ` (${n})` : ""}</span>`;
+  if (p.conflict) h += `<span class="pill bad" title="GitHub reports a merge conflict with the base branch">merge conflict</span>`;
+  else if (p.mergeable === "UNKNOWN") h += `<span class="pill mute" title="GitHub has not finished checking whether this PR merges cleanly">merge check pending</span>`;
+  return h;
+}
+const stageCell = p => `<span class="pill ${STAGE_CLASS[p.stage]}">${esc(L[p.stage])}</span>`;
+const revLabel = r => (r.dismissed ? "dismissed" : STATUS[r.status][1]) + (r.reRequested ? ", re-requested" : "");
+function reviewerCell(p, skip) {
+  const rs = p.reviewers.filter(r => r.login !== skip);
+  if (!rs.length) return `<span class="mute">none</span>`;
+  return rs.map(r => `<span class="pill ${STATUS[r.status][0]}" title="${esc(r.pool)} pool, ${r.via}">${esc(r.login)}${r.via === "auto" ? " (auto)" : ""}: ${revLabel(r)}</span>`).join("");
+}
+const truncCell = p => p.truncated.length ? ` <span class="pill warn" title="Only part of this PR's ${esc(p.truncated.join(", "))} was read">partial data</span>` : "";
+const prCells = p => ({
+  pr: `<td class="num">${prLink(p)}</td>`, title: `<td class="pr-title">${esc(p.title)}${truncCell(p)}</td>`,
+  author: `<td>${person(p.author, p.authorKind)}</td>`, age: `<td class="num">${dur(since(p.createdAt))}</td>`,
+  idle: `<td class="num">${dur(since(p.lastHumanActivityAt))}</td>`, checks: `<td>${checksCell(p)}</td>`, stage: `<td>${stageCell(p)}</td>`,
+});
+function freshness() {
+  const mins = Math.max(0, Math.round((Date.now() - Date.parse(DATA.generatedAtIso)) / 60000));
+  $("ago").textContent = mins < 60 ? `${mins} min ago` : `${Math.floor(mins / 60)} h ${mins % 60} min ago`;
+  const st = $("stale");
+  st.hidden = mins <= 60;
+  st.textContent = `This page is ${$("ago").textContent.replace(" ago", "")} old. It normally refreshes every 20 minutes, so the update job may be failing.`;
+}
+/* SHARED-END */
+
+const REPO = `https://github.com/${DATA.repo}`;
+const sweepLink = n => `<a href="${REPO}/pull/${n}">#${n}</a>`;
+const STATE_ORDER = ["waiting", "open-sweep", "attention", "skipped", "reverted", "closed"];
+const STATE = {
+  waiting: ["warn", () => "waiting"],
+  "open-sweep": ["info", r => `in open sweep #${r.sweep}`],
+  attention: ["bad", () => "needs attention"],
+  skipped: ["mute", () => "skipped"],
+  reverted: ["bad", () => "reverted"],
+  closed: ["mute", () => "sweep closed"],
+};
+const STATE_NAME = {waiting: "waiting", "open-sweep": "in open sweep", attention: "needs attention", skipped: "skipped", reverted: "reverted", closed: "sweep closed"};
+function stateTip(r) {
+  const t = [];
+  if (r.state === "waiting") t.push('Card says "To be backported"; no open sweep lists it');
+  if (r.state === "open-sweep") t.push(`Under Applied in open sweep #${r.sweep}` + (r.detail ? `: ${r.detail}` : ""));
+  if (r.state === "attention") t.push(`Under Needs attention in sweep #${r.sweep}: ${r.outcome || "?"}` + (r.detail ? `, ${r.detail}` : ""));
+  if (r.state === "skipped") t.push(`Under Skipped in sweep #${r.sweep}` + (r.detail ? `: ${r.detail}` : ""));
+  if (r.state === "reverted") t.push(`Went in with sweep #${r.sweep}, reverted by #${r.revert}`);
+  if (r.state === "closed") t.push(`Under Applied in sweep #${r.sweep}, which was closed without merging`);
+  if (r.marked != null) t.push(r.marked ? 'board: "To be backported"' : 'board: not "To be backported"');
+  return t.join(" \u00b7 ");
+}
+const stateCell = r => { const [cls, f] = STATE[r.state];
+  return `<span class="pill ${cls}" title="${esc(stateTip(r))}">${esc(f(r))}</span>`; };
+
+$("sub").innerHTML = `Backport progress per release branch of <a href="${esc(REPO)}">${esc(DATA.repo)}</a>.
+  Generated ${esc(DATA.generatedAt)} (<span id="ago"></span>) from GitHub's pull request data`
+  + (DATA.boardsRead ? " and the release project boards." : ".");
+freshness();
+setInterval(freshness, 60000);
+if (!DATA.boardsRead) {
+  $("boardNote").hidden = false;
+  $("boardNote").textContent = `The release project boards could not be read (${DATA.boardError}), so PRs marked "To be backported" that no sweep lists yet are missing, and no row says "waiting". `
+    + "Reading organisation project boards needs a token with read access to organisation projects; the workflow's default token cannot read them. Everything else on this page comes from the sweep PRs; a PR a sweep left out but that was later backported by hand still shows its sweep state here, because only the board says it is Done.";
+}
+
+// Release cards.
+const backportable = DATA.rows.filter(r => r.state !== "backported" && r.state !== "board-done");
+$("cards").innerHTML = DATA.releases.map(rel => {
+  const c = DATA.perRelease[rel], s = c.states;
+  const line = (v, k) => `<dt>${v}</dt><dd>${k}</dd>`;
+  const board = c.boardUrl ? ` <a href="${esc(c.boardUrl)}" style="font-size:12px;font-weight:400">board</a>` : "";
+  return `<div class="card rel" role="group" aria-label="Release ${esc(rel)}"><h3>${esc(rel)}${board}</h3><dl>`
+    + (DATA.boardsRead ? line(s.waiting, "waiting: marked, in no open sweep") : "")
+    + line(s["open-sweep"], c.openSweeps.length ? `in open sweep ${c.openSweeps.map(sweepLink).join(", ")}` : "in an open sweep (none open)")
+    + line(s.attention, "need attention (bot could not apply)")
+    + line(s.skipped, "skipped (no change on this branch)")
+    + line(s.reverted + s.closed, "reverted or only in a closed sweep")
+    + (DATA.boardsRead ? line(s["board-done"], 'card "Done" but no merged sweep carried it (for example a backport by hand)') : "")
+    + line(c.recentBackported, `backported by sweeps merged in the last ${DATA.recentDays} days (${c.recentSweeps} sweeps)`)
+    + `</dl></div>`;
+}).join("");
+
+// Waiting table.
+for (const r of backportable) {
+  r.mergedSort = since(r.mergedAt) ?? -Infinity;
+  r.relSort = r.release.split(".").map(x => x.padStart(4, "0")).join(".");
+  r.stateRank = STATE_ORDER.indexOf(r.state);
+}
+$("fRel").innerHTML += DATA.releases.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
+$("fState").innerHTML += STATE_ORDER.filter(s => DATA.boardsRead || s !== "waiting").map(s => `<option value="${s}">${STATE_NAME[s]}</option>`).join("");
+const heads = [...document.querySelectorAll("#rows th[data-k]")];
+let sortKey = "mergedSort", sortDir = -1;
+function render() {
+  const raw = $("q").value.trim().toLowerCase(), numOnly = raw.startsWith("#"), q = numOnly ? raw.slice(1) : raw;
+  const fRel = $("fRel").value, fState = $("fState").value;
+  const rows = backportable.filter(r => (!fRel || r.release === fRel) && (!fState || r.state === fState) &&
+    (!q || String(r.number).startsWith(q) || (!numOnly && (r.title.toLowerCase().includes(q) || r.author.toLowerCase().includes(q)))));
+  rows.sort((a, b) => { const x = a[sortKey], y = b[sortKey];
+    return (typeof x === "string" ? x.localeCompare(y, undefined, {sensitivity: "base"}) : x - y) * sortDir || a.number - b.number || a.relSort.localeCompare(b.relSort); });
+  document.querySelector("#rows tbody").innerHTML = rows.length ? rows.map(r =>
+    `<tr><td class="num">${prLink(r)}</td><td class="pr-title">${esc(r.title)}</td><td>${person(r.author, r.authorKind)}</td>`
+    + `<td class="num">${r.mergedAt ? dur(since(r.mergedAt)) : `<span class="mute" title="GitHub reports this PR as ${esc((r.sourceState || "unknown").toLowerCase())}">not merged</span>`}</td>`
+    + `<td>${esc(r.release)}</td><td>${stateCell(r)}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="mute">No source PRs match these filters.</td></tr>`;
+  $("count").textContent = `${rows.length} of ${backportable.length} rows`;
+  for (const th of heads) {
+    if (th.dataset.k === sortKey) th.setAttribute("aria-sort", sortDir > 0 ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
+  }
+}
+for (const th of heads) th.querySelector("button").addEventListener("click", () => {
+  if (sortKey === th.dataset.k) sortDir = -sortDir;
+  else { sortKey = th.dataset.k; sortDir = th.classList.contains("num") ? -1 : 1; }
+  render();
+});
+["q", "fRel", "fState"].forEach(id => $(id).addEventListener("input", render));
+render();
+
+// Open sweeps.
+document.querySelector("#open tbody").innerHTML = DATA.openSweeps.length ? DATA.openSweeps.map(p => { const c = prCells(p);
+  const extra = [p.attention.length ? `${p.attention.length} need attention` : "", p.skipped.length ? `${p.skipped.length} skipped` : ""].filter(Boolean).join(", ");
+  return `<tr>${c.pr}<td>${esc(p.release)}</td>${c.title}${c.age}${c.idle}<td>${reviewerCell(p)}</td>${c.checks}${c.stage}`
+    + `<td class="srcs">${p.applied.length} applied${extra ? `, ${extra}` : ""}</td></tr>`; }).join("")
+  : `<tr><td colspan="9" class="mute">No open sweep PRs.</td></tr>`;
+
+// Recently backported.
+$("recentSub").textContent = `Sweep PRs merged in the last ${DATA.recentDays} days, newest first, with the source PRs their body lists under Applied. A reverted sweep says so; its PRs are not counted as backported.`;
+document.querySelector("#recent tbody").innerHTML = DATA.recent.length ? DATA.recent.map(s =>
+  `<tr><td class="num">${sweepLink(s.number)}</td><td>${esc(s.release)}</td><td class="num">${dur(since(s.mergedAt))}</td><td class="srcs">`
+  + (s.reverted ? `<span class="pill bad" title="Reverted by #${s.reverted.number}">reverted</span> ` : "")
+  + (s.applied.length ? s.applied.map(sweepLink).join(", ") : `<span class="mute">none listed</span>`) + `</td></tr>`).join("")
+  : `<tr><td colspan="4" class="mute">No sweep merged in the last ${DATA.recentDays} days.</td></tr>`;
+
+$("foot").innerHTML = `Sources: sweep PRs opened by valkeyrie-ops from <code>agent/backport/sweep/&lt;release&gt;</code> and the tables in their bodies;
+  merged "Revert" PRs of a sweep; ${DATA.boardsRead ? "the release project boards in the valkey-io organisation" : "not the project boards (not readable by this run)"}.
+  Backports made by hand outside a sweep are not tracked here. Definitions: <code>.github/pr-dashboard/README-backports.md</code>. Raw data: <a href="data.json">data.json</a>.`;
+</script>
+</body>
+</html>
