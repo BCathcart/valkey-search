@@ -255,7 +255,7 @@ class StatusColumnTest(unittest.TestCase):
         self.assertIn("plain PR comments are not read", read_src("reviewers.html"))
         self.assertEqual(read_src("authors.html").count("plain PR comments are not read"), 3)
         # The rule itself is in one place.
-        src = read_src("generate.py")
+        src = read_src("generate.py", "generator")
         self.assertEqual(src.count('("Commented", "Changes requested")'), 1)
         self.assertIn("feedback = feedback_times(reviewers, latest)", src)
 

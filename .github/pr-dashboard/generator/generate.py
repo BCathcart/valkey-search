@@ -6,7 +6,7 @@ upstream repo once and writes the site into <out>: index.html (main page),
 reviewers/index.html, authors/index.html, assets/ (shared CSS and JS) and
 data.json. backports.py writes backports/ into the same <out> first; the main
 page shows that page's numbers from backports/data.json. It reads no
-issue. Definitions are this dashboard's own; see README.md.
+issue. Definitions are this dashboard's own; see ../README.md.
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
 (default valkey-io/valkey-search).
@@ -27,7 +27,8 @@ import urllib.request
 from datetime import datetime, timezone
 
 API = "https://api.github.com"
-HERE = os.path.dirname(os.path.abspath(__file__))
+# The page templates and the shared assets (pages/ next to this generator/ directory).
+PAGES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pages")
 PLACEHOLDER = "/*__DATA__*/null"
 # Pages of the site: (template, output path under <out>, the data.json keys the page embeds).
 SITE_PAGES = (
@@ -855,7 +856,7 @@ def asset_versions():
     holding an older cached copy (GitHub Pages sends max-age=600) fetches the new one with the new HTML."""
     out = {}
     for name in ASSETS:
-        with open(os.path.join(HERE, name), "rb") as f:
+        with open(os.path.join(PAGES_DIR, name), "rb") as f:
             out[name] = hashlib.sha256(f.read()).hexdigest()[:10]
     return out
 
@@ -874,7 +875,7 @@ def write_assets(out):
     """Copy the shared assets (ASSETS) into <out>/assets/."""
     os.makedirs(os.path.join(out, "assets"), exist_ok=True)
     for name in ASSETS:
-        shutil.copyfile(os.path.join(HERE, name), os.path.join(out, "assets", name))
+        shutil.copyfile(os.path.join(PAGES_DIR, name), os.path.join(out, "assets", name))
 
 
 # What the main page shows about the backports page (backports.py writes it first, into the same <out>).
@@ -936,9 +937,9 @@ def read_backports(out):
 
 
 def write_page(template, path, data):
-    """Render one template of this directory with data (render()) and write it to path, creating its directory.
+    """Render one template of PAGES_DIR with data (render()) and write it to path, creating its directory.
     The asset references are versioned before the data goes in, so a PR title cannot add or hide a reference."""
-    with open(os.path.join(HERE, template), encoding="utf-8") as f:
+    with open(os.path.join(PAGES_DIR, template), encoding="utf-8") as f:
         page = render(version_assets(f.read(), asset_versions()), data)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:

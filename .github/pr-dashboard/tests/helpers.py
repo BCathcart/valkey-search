@@ -1,5 +1,5 @@
 """Test data builders and runners shared by the test files. unittest discover does not collect this file (no test_
-prefix). It puts the generators' directory on sys.path, so a test file imports it before generate and backports.
+prefix). It puts the generators' directory (generator/) on sys.path, so a test file imports it before generate and backports.
 
 Review side: node() builds a GraphQL PR node; fixture_nodes() and author_nodes() are the two PR fixtures;
 site_data() is the data a page embeds; run_page() runs a page's whole script in node on FAKE_DOM, reviewers_page()
@@ -21,7 +21,8 @@ from contextlib import contextmanager, redirect_stderr
 from datetime import datetime, timezone
 from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+DASHBOARD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")  # .github/pr-dashboard
+sys.path.insert(0, os.path.join(DASHBOARD_DIR, "generator"))
 import backports as bp  # noqa: E402
 import generate as g  # noqa: E402
 
@@ -107,8 +108,9 @@ def auto_comment(fp=None, mt=None, at="2026-11-01T01:00:00Z", author=None, assoc
     return {"author": author or bot("github-actions"), "authorAssociation": association, "body": body, "createdAt": at}
 
 
-def read_src(name):
-    with open(os.path.join(g.HERE, name), encoding="utf-8") as f:
+def read_src(name, folder="pages"):
+    """A source file's text: name in folder, relative to .github/pr-dashboard (a page template or asset by default)."""
+    with open(os.path.join(DASHBOARD_DIR, folder, name), encoding="utf-8") as f:
         return f.read()
 
 

@@ -22,7 +22,7 @@ The workflow runs `backports.py --out _site` first and `generate.py --out _site`
 
 ## Change guide
 
-Where each rule lives, the page code that shows it, and the tests that fail when it breaks. Python names are in `generate.py` unless marked `backports.py`; page names are in `shared.js` unless a template is named; test names are `file.Class` under `tests/`. Every change of the data also changes the golden files: regenerate them with the command in `tests/test_output_golden.py` and read the diff.
+Where each rule lives, the page code that shows it, and the tests that fail when it breaks. Python names are in `generator/generate.py` unless marked `backports.py` (also in `generator/`); page names are in `pages/shared.js` unless a template (in `pages/`) is named; test names are `file.Class` under `tests/`. Every change of the data also changes the golden files: regenerate them with the command in `tests/test_output_golden.py` and read the diff.
 
 | To change | Python | Page | Tests |
 |---|---|---|---|
@@ -98,10 +98,12 @@ Every page starts with the same navigation (Home, Review Tracking, Backport Trac
 
 ## Files
 
-- `generate.py`: fetches the data and writes the site (see Site layout) into an output directory. Python 3 standard library only.
-- `backports.py`, `backports.html`, `README-backports.md`, `tests/test_backport_*.py`: Backport Tracking (see `README-backports.md`). `backports.py` imports `generate.py` for the HTTP helpers, `shape()`, `fetch_pools()`, `PR_FIELDS` and writing a page.
-- `main.html`, `reviewers.html`, `authors.html`: the page templates (`SITE_PAGES` in `generate.py` lists each one, where it is written and which data it embeds). The generator replaces the single `/*__DATA__*/null` placeholder in each with the data and fails if there is not exactly one.
-- `shared.css`, `shared.js`: what every page shares, copied to `assets/`: the colour variables (light and dark) and all styles; `esc`, `since`, `dur`, the pill and cell helpers (`checksCell`, `stageCell`, `reviewerCell`, `prCells`), the headline cards, table sorting, the navigation and the freshness line. A page defines `DATA` and `ROOT` (its relative path to the site root), loads `shared.js`, then runs its own code. Every page loads them as `assets/shared.css?v=<version>` and `assets/shared.js?v=<version>`, where the version is the first 10 hex digits of the file's SHA-256, written by `generate.py` (`asset_versions`, `version_assets`; the run fails if a template does not reference an asset exactly once). GitHub Pages lets browsers cache assets for 10 minutes, so without the version a cached older `shared.js` could meet a newer page and stop it.
+Three folders: `generator/` (the two Python generators), `pages/` (the page templates and the shared assets) and `tests/`. Both READMEs stay at the top.
+
+- `generator/generate.py`: fetches the data and writes the site (see Site layout) into an output directory. Python 3 standard library only.
+- `generator/backports.py`, `pages/backports.html`, `README-backports.md`, `tests/test_backport_*.py`: Backport Tracking (see `README-backports.md`). `backports.py` imports `generate.py` (same folder) for the HTTP helpers, `shape()`, `fetch_pools()`, `PR_FIELDS` and writing a page.
+- `pages/main.html`, `pages/reviewers.html`, `pages/authors.html`: the page templates (`SITE_PAGES` in `generate.py` lists each one, where it is written and which data it embeds; `PAGES_DIR` is the folder it reads them and the assets from). The generator replaces the single `/*__DATA__*/null` placeholder in each with the data and fails if there is not exactly one.
+- `pages/shared.css`, `pages/shared.js`: what every page shares, copied to `assets/`: the colour variables (light and dark) and all styles; `esc`, `since`, `dur`, the pill and cell helpers (`checksCell`, `stageCell`, `reviewerCell`, `prCells`), the headline cards, table sorting, the navigation and the freshness line. A page defines `DATA` and `ROOT` (its relative path to the site root), loads `shared.js`, then runs its own code. Every page loads them as `assets/shared.css?v=<version>` and `assets/shared.js?v=<version>`, where the version is the first 10 hex digits of the file's SHA-256, written by `generate.py` (`asset_versions`, `version_assets`; the run fails if a template does not reference an asset exactly once). GitHub Pages lets browsers cache assets for 10 minutes, so without the version a cached older `shared.js` could meet a newer page and stop it.
 - `tests/`: standard-library `unittest`, one file per area and one class per rule (see the Change guide): `test_review_rules.py` (the rules of one PR), `test_pools.py`, `test_aggregates.py` (summary, people, authors), `test_review_pages.py` (the page scripts of Review Tracking, Author View and Home, run in node), `test_site.py` (files, assets, nav, rendering), `test_page_tables.py` (every table's header and row agree), `test_vocabulary.py` (the turn, tag and state keys of Python and the page scripts agree), `test_output_golden.py` (the whole data of both generators against `fixtures/golden_*.json`), and the `test_backport_*.py` files. `helpers.py` holds the shared data builders and the node runner. A test that runs page JavaScript needs node (`needs_node`: skipped locally without it, failed on GitHub Actions). A green run prints no warnings: a test that makes the code warn asserts the warning.
 - `../workflows/pr-review-dashboard.yml`: runs the tests and the two generators (backports first) on a schedule (minutes 7, 27 and 47 of every hour) and on manual dispatch, then deploys `_site` with `actions/upload-pages-artifact` and `actions/deploy-pages`. A push trigger on `crew/pr-review-dashboard-v2` exists only for the fork trial and must be removed before an upstream PR. The jobs run only in `valkey-io/valkey-search` and `BCathcart/valkey-search`; the fork clause is also trial-only and goes with the push trigger.
 
@@ -111,7 +113,7 @@ The site is served with `data.json` at its root, so the same data can be checked
 
 ```sh
 python3 -m unittest discover -s .github/pr-dashboard/tests
-GITHUB_TOKEN=$(gh auth token) python3 .github/pr-dashboard/generate.py --out _site
+GITHUB_TOKEN=$(gh auth token) python3 .github/pr-dashboard/generator/generate.py --out _site
 python3 -m http.server 8000 --bind 127.0.0.1 --directory _site
 ```
 

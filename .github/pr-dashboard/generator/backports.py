@@ -21,7 +21,7 @@ Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO (default
 valkey-io/valkey-search), PROJECT_TOKEN (optional: the token that reads the
 boards; missing or empty means the boards are not read). Run it before
 generate.py with the same --out, so the main page can show this page's
-numbers. Definitions: README-backports.md.
+numbers. Definitions: ../README-backports.md.
 """
 
 import argparse

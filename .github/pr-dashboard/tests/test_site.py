@@ -90,12 +90,12 @@ class SiteTest(unittest.TestCase):
     def test_asset_urls_carry_a_content_version(self):
         with tempfile.TemporaryDirectory() as here, tempfile.TemporaryDirectory() as out:
             for name in [t for t, _, _ in g.SITE_PAGES] + list(g.ASSETS):
-                shutil.copyfile(os.path.join(g.HERE, name), os.path.join(here, name))
+                shutil.copyfile(os.path.join(g.PAGES_DIR, name), os.path.join(here, name))
             versions = []
             for extra in ("", "\n/* changed */\n"):
                 with open(os.path.join(here, "shared.js"), "a", encoding="utf-8") as f:
                     f.write(extra)
-                with mock.patch.object(g, "HERE", here):
+                with mock.patch.object(g, "PAGES_DIR", here):
                     g.write_site(out, site_data())
                 v = {}
                 for name in g.ASSETS:
@@ -148,8 +148,7 @@ class IndependenceTest(unittest.TestCase):
     """generate.py reads no issue (the triage board of issue #1346 is not a source)."""
 
     def test_no_issue_reads(self):
-        with open(os.path.join(g.HERE, "generate.py"), encoding="utf-8") as f:
-            src = f.read()
+        src = read_src("generate.py", "generator")
         self.assertNotIn("/issues", src)  # no REST read of an issue
         self.assertNotIn("issue(", src)    # no GraphQL read of an issue
         self.assertNotIn("1346", src)
@@ -159,7 +158,7 @@ class ChangeGuideTest(unittest.TestCase):
     """README.md's Change guide names only functions, constants, page names and test classes that exist."""
 
     def test_names_exist(self):
-        guide = read_src("README.md").split("## Change guide")[1].split("\n## ")[0]
+        guide = read_src("README.md", ".").split("## Change guide")[1].split("\n## ")[0]
         pages = "".join(read_src(n) for n in ("shared.js", "main.html", "reviewers.html", "authors.html", "backports.html"))
         names = set(re.findall(r"`([A-Za-z_][\w.]*)(?:\(\))?`", guide))
         self.assertGreater(len(names), 40)

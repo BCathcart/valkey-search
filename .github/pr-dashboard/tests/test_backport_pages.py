@@ -31,7 +31,7 @@ class BackportPageTest(unittest.TestCase):
     """Backport Tracking: escaping, the release summaries and notes, the tables, the four steps, and no board status stated where the board was not read."""
 
     def test_page_escapes(self):
-        with open(os.path.join(os.path.dirname(bp.__file__), "backports.html"), encoding="utf-8") as f:
+        with open(os.path.join(generate.PAGES_DIR, "backports.html"), encoding="utf-8") as f:
             page = generate.render(f.read(), bp.build(raw_fixture(), NOW, fetch=fake_fetch))
         self.assertNotIn("<img src=x", page)
         self.assertNotIn("javascript:", page)
@@ -183,7 +183,7 @@ class BackportPageTest(unittest.TestCase):
         self.assertEqual([re.findall(r">([^<]+)</span>", p) for _, _, _, p in steps],
                          [["suggested"], ["waiting"], ["in open sweep", "needs attention", "skipped", "sweep merged"], ["backported"]])
         # Each step's sentence states what the README says of that step.
-        readme = read_src("README-backports.md")
+        readme = read_src("README-backports.md", ".")
         for (_, _, text, _), facts in zip(steps, (("valkeyrie-ops", "release branches it thinks the fix applies to"),
                                                   ("project board", '"To be backported"', "the only"),
                                                   ('"[backport] Backport sweep for &lt;release&gt;"', "reviews and merges"),
@@ -205,7 +205,7 @@ class BackportPageTest(unittest.TestCase):
                               ".concat(DATA.rows.map(stateTip))));")
             static = re.sub(r"<script>.*?</script>", "", read_src("backports.html"), flags=re.S)
             # The README names the renamed data fields once, in quotes; that is the only "card" left there.
-            readme = re.sub(r'"card"|`card`|`cardAt`|`other-card`', "", read_src("README-backports.md"))
+            readme = re.sub(r'"card"|`card`|`cardAt`|`other-card`', "", read_src("README-backports.md", "."))
             for text in got + [static, readme]:
                 self.assertIsNone(re.search(r"\bcards?\b", text, re.I), re.search(r".{60}\bcards?\b.{60}", text, re.I | re.S))
         self.assertNotIn('"card"', json.dumps(release_tables_data()["rows"]))
