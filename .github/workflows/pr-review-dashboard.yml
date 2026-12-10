@@ -1,7 +1,7 @@
 # PR Review Dashboard
 #
 # Builds a static site about the valkey-io/valkey-search open pull requests
-# (a main page, the reviewers page with per-person queues, shared assets and
+# (a main page, the reviewers, authors and backports pages, shared assets and
 # data.json; layout in .github/pr-dashboard/README.md) and deploys it to
 # GitHub Pages.
 # Data is always read from TARGET_REPO, never from the repo this runs in.
@@ -44,6 +44,18 @@ jobs:
 
       - name: Test generator
         run: python3 -m unittest discover -s .github/pr-dashboard/tests
+
+      # Backports first: generate.py then reads _site/backports/data.json and puts that page's numbers on the
+      # main page, so one run gives one consistent site. A missing or empty PROJECT_READER secret gives the
+      # documented page without the boards; any other failure fails the run and the last good site stays up.
+      # PROJECT_READER is this fork's secret (a token that can read the valkey-io release project boards).
+      # Upstream needs its own secret: an organisation GitHub App token with "Organization projects: read".
+      - name: Generate backports page
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: valkey-io/valkey-search
+          PROJECT_TOKEN: ${{ secrets.PROJECT_READER }}
+        run: python3 .github/pr-dashboard/backports.py --out _site
 
       - name: Generate site
         env:

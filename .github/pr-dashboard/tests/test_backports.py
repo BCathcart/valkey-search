@@ -2,14 +2,22 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import backports as bp  # noqa: E402
 import generate  # noqa: E402
+from test_generate import needs_node, run_page, site_data  # noqa: E402
+
+
+def page_run(data, body):
+    """The backports page's scripts run in node on test_generate's fake DOM; body prints JSON."""
+    return run_page("backports.html", data, body)
 
 BODY = """# Backport sweep for 1.0
 
@@ -370,41 +378,30 @@ class Build(unittest.TestCase):
             page = generate.render(f.read(), bp.build(raw_fixture(), NOW, fetch=fake_fetch))
         self.assertNotIn("<img src=x", page)
         self.assertNotIn("javascript:", page)
-        self.assertEqual(page.count("SHARED-BEGIN"), 2)
+        self.assertEqual(page.count("SHARED-BEGIN"), 0)  # the site's shared assets, not a copy
+        self.assertEqual(page.count('src="../assets/shared.js"'), 1)
+        self.assertNotIn("<style", page)
         self.assertIn("Not backported yet", page)
         self.assertNotIn("Waiting to be backported", page)
         self.assertIn('id="how"', page)
         self.assertNotIn("by hand)", page)
 
+    @needs_node
     def test_page_script_cards(self):
-        """Run the page's script in node against a stub DOM and read the release cards and notes."""
+        """Run the page's scripts (shared.js, then its own) in node against a fake DOM and read the cards and notes."""
         raw = raw_fixture()
         raw["sweeps"][0]["body"] = "## Successful\n| #1 | t | |\n"
         raw["boards"]["1.3"]["url"] = "javascript:alert(1)"
-        with open(os.path.join(os.path.dirname(bp.__file__), "backports.html"), encoding="utf-8") as f:
-            page = generate.render(f.read(), bp.build(raw, NOW, fetch=fake_fetch))
-        script = page[page.rindex("<script>") + 8:page.rindex("</script>")]
-        js = """
-const els = {};
-const mk = () => ({innerHTML: "", textContent: "", hidden: true, value: "", style: {}, dataset: {},
-  classList: {contains: () => false}, setAttribute() {}, removeAttribute() {}, addEventListener() {},
-  querySelector() { return mk(); }});
-globalThis.document = {getElementById: id => els[id] ??= mk(), querySelector: s => els[s] ??= mk(), querySelectorAll: () => []};
-globalThis.setInterval = () => 0;
-eval(require("fs").readFileSync(0, "utf8"));
-console.log(JSON.stringify({cards: els.cards.innerHTML, fmt: els.formatNote.textContent, fmtHidden: els.formatNote.hidden}));
-"""
-        try:
-            out = subprocess.run(["node", "-e", js], input=script, capture_output=True, text=True, check=True).stdout
-        except FileNotFoundError:
-            self.skipTest("node is not installed")
-        got = json.loads(out)
+        got = page_run(bp.build(raw, NOW, fetch=fake_fetch),
+                       "console.log(JSON.stringify({cards: FAKE.els.cards.innerHTML, fmt: FAKE.els.formatNote.textContent,"
+                       " fmtHidden: FAKE.els.formatNote.hidden, nav: FAKE.els.nav.innerHTML}));")
         self.assertIn(">waiting<", got["cards"])          # shown even at 0
         self.assertIn("in an open sweep (none open)", got["cards"]) # shown even at 0
         self.assertNotIn(">skipped<", got["cards"])       # 0: left out
         self.assertNotIn("javascript:", got["cards"])
         self.assertFalse(got["fmtHidden"])
         self.assertIn("#50", got["fmt"])
+        self.assertIn('aria-current="page">Backports</a>', got["nav"])
 
     def test_board_permission_degrades(self):
         def fake_request(url, token, body=None, attempts=3):
@@ -434,6 +431,239 @@ console.log(JSON.stringify({cards: els.cards.innerHTML, fmt: els.formatNote.text
         self.assertIn("statusCheckRollup", f)
         self.assertIn("timelineItems", f)
         self.assertEqual(f.count("{"), f.count("}"))
+
+
+
+class FakeApi:
+    """generate.graphql and generate.request stand-ins for fetch_raw: sweeps, the merged-PR search, by-number reads
+    and boards. Records every query and search string it was asked."""
+
+    def __init__(self, window_prs, by_number, boards=None, issue_count=None):
+        self.window_prs, self.by_number, self.boards = window_prs, by_number, boards or {}
+        self.issue_count = len(window_prs) if issue_count is None else issue_count
+        self.searches, self.board_calls, self.number_reads = [], [], []
+
+    def graphql(self, token, query, variables):
+        if "defaultBranchRef" in query:
+            return {"repository": {"defaultBranchRef": {"name": "main"}}}
+        if "search(" in query:
+            self.searches.append(variables["q"])
+            nodes = self.window_prs if "comments(last:100)" in query else []
+            return {"search": {"issueCount": self.issue_count, "pageInfo": {"hasNextPage": False, "endCursor": None},
+                               "nodes": nodes}}
+        nums = [int(n) for n in re.findall(r"pullRequest\(number:(\d+)\)", query)]
+        self.number_reads.append(nums)
+        return {"repository": {f"p{n}": self.by_number[n] for n in nums if n in self.by_number}}
+
+    def request(self, url, token, body=None, attempts=3):
+        v = json.loads(body)["variables"]
+        self.board_calls.append(v["number"])
+        b = self.boards[v["number"]]
+        return {"data": {"organization": {"projectV2": {
+            "title": "b", "url": "https://x/b", "statusField": {"__typename": "ProjectV2SingleSelectField",
+                                                                "options": [{"name": o} for o in b["options"]]},
+            "items": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": b["items"]}}}}}
+
+    def __enter__(self):
+        self.orig = generate.graphql, generate.request
+        generate.graphql, generate.request = self.graphql, self.request
+        return self
+
+    def __exit__(self, *a):
+        generate.graphql, generate.request = self.orig
+
+
+def comments_node(n, *bodies, total=None, base="main"):
+    nodes = [{"author": BOT, "body": b} for b in bodies]
+    return {"number": n, "url": f"https://x/{n}", "baseRefName": base,
+            "comments": {"totalCount": len(nodes) if total is None else total, "nodes": nodes}}
+
+
+def card(n, status, merged="2026-01-01T00:00:00Z"):
+    return {"updatedAt": "2026-12-01T00:00:00Z", "status": {"name": status, "updatedAt": "2026-12-01T00:00:00Z"},
+            "content": {"__typename": "PullRequest", "number": n, "title": f"t{n}", "url": f"https://x/{n}",
+                        "state": "MERGED", "mergedAt": merged, "baseRefName": "main",
+                        "repository": {"nameWithOwner": "o/r"}, "author": {"__typename": "User", "login": "a"}}}
+
+
+class Fixes(unittest.TestCase):
+    """The review fixes of the integration step (A1 to A6); each fails without its fix."""
+
+    def test_a1_comments_found_by_the_merged_pr_search_not_commenter(self):
+        # #20 carries the bot's comment and was merged in the window; a commenter: search would not return it.
+        api = FakeApi([comments_node(20, ELIG.format("`1.3`"))], {})
+        with api:
+            raw = bp.fetch_raw("t", "o", "r", None, NOW)
+        self.assertEqual(api.searches[-1], "repo:o/r is:pr is:merged base:main merged:>=2026-08-12")
+        self.assertFalse(any("commenter:" in q for q in api.searches))
+        raw["repo"] = "o/r"
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        self.assertEqual({(r["number"], r["release"]): r["state"] for r in d["rows"]}, {(20, "1.3"): "suggested"})
+        self.assertEqual((d["windowDays"], d["windowFrom"]), (120, "2026-08-12"))
+
+    def test_a1_older_tracked_pr_gets_its_comments_read(self):
+        # #30 was merged before the window and has a marked card on 1.3; its comment suggests 1.2 as well.
+        # #31 is older, has only a Done card, so nothing tracks it and its comments are not read.
+        boards = {n: {"options": ["Todo", "To be backported", "Done"], "items": []} for n in bp.BOARDS.values()}
+        boards[69]["items"] = [card(30, "To be backported"), card(31, "Done")]
+        api = FakeApi([], {30: comments_node(30, ELIG.format("`1.3` and `1.2`")),
+                           31: comments_node(31, ELIG.format("`1.3`"))}, boards)
+        with api:
+            raw = bp.fetch_raw("t", "o", "r", "board-token", NOW)
+        self.assertEqual(api.number_reads, [[30]])
+        raw["repo"] = "o/r"
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        states = {(r["number"], r["release"]): r["state"] for r in d["rows"]}
+        self.assertEqual(states, {(30, "1.3"): "waiting", (30, "1.2"): "suggested"})
+        self.assertEqual((d["eligibilityWindowPRs"], d["eligibilityExtraPRs"]), (0, 1))
+
+    def test_a1_search_cap_is_reported(self):
+        raw = raw_fixture() | {"eligibilityCount": 1001}
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        self.assertTrue(any("at most 1000" in w["problem"] for w in d["eligibilityWarnings"]))
+
+    def test_c1_empty_project_token_gives_the_no_boards_page(self):
+        api = FakeApi([], {})
+        with api:
+            raw = bp.fetch_raw("t", "o", "r", "", NOW)
+        self.assertEqual((api.board_calls, raw["boardError"]), ([], bp.NO_PROJECT_TOKEN))
+
+    @needs_node
+    def test_a2_no_card_fact_without_the_board(self):
+        d = bp.build(raw_fixture("HTTP 403 reading project 69", eligibility=EL), NOW, fetch=fake_fetch)
+        got = page_run(d, "console.log(JSON.stringify({cards: FAKE.els.cards.innerHTML}));")
+        self.assertIn(">suggested<", got["cards"])
+        self.assertIn(">sweep merged<", got["cards"])
+        self.assertNotIn("no card", got["cards"])
+        self.assertNotIn("card not Done", got["cards"])
+        self.assertNotIn("does not say Done", got["cards"])
+        self.assertIn("the board was not read", got["cards"])
+        # The suggested pill's tooltip states no card fact either.
+        js = ("const r = DATA.rows.find(r => r.state === 'suggested'); console.log(JSON.stringify({tip: stateTip(r),"
+              " merged: stateTip(DATA.rows.find(r => r.state === 'merged'))}));")
+        tips = page_run(d, js)
+        for t in tips.values():
+            self.assertNotIn("has no card", t)
+            self.assertNotIn("not added a card", t)
+            self.assertNotIn("does not say Done", t)
+            self.assertIn("board was not read", t)
+
+    def test_a3a_status_options_checked_per_board(self):
+        items = [{"number": 1, "status": "Done"}]
+        self.assertIsNone(bp.board_problem(items, ["Todo", "To Be Backported", "Done"]))
+        self.assertIn('"To be backported"', bp.board_problem(items, ["Done", "Backport requested"]))
+        self.assertIn('"Done"', bp.board_problem([{"number": 1, "status": "To be backported"}], ["To be backported", "Shipped"]))
+        self.assertIn("Status", bp.board_problem(items, None))
+        # Through build: the board is not used and the page says so.
+        raw = raw_fixture()
+        raw["boards"]["1.3"]["statusOptions"] = ["Done", "Backport requested"]
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        self.assertIn("To be backported", d["boardProblems"]["1.3"])
+        self.assertFalse(d["perRelease"]["1.3"]["boardRead"])
+
+    def test_a3b_list_instead_of_table(self):
+        out = []
+        rows = bp.parse_sweep_body("## Applied\n\n- #12: fix a thing\n- #13: another\n\n## Skipped\n\nNone.\n", out)
+        self.assertEqual(rows["applied"], [])
+        self.assertEqual(out, ["applied has 2 lines with a #<number> but no table row"])
+        out = []
+        bp.parse_sweep_body(BODY.replace("| not a pr | junk | x |\n", ""), out)
+        self.assertEqual(out, [])  # the real format: no problem
+
+    def test_a3c_marker_drift_and_unread_comments(self):
+        unmarked = "<!-- valkey-ci-agent:backport-suggestion -->\nThis PR looks eligible for backport to `1.2`."
+        got, problems = bp.suggestions([comments_node(1, unmarked)])
+        self.assertEqual(got, {})
+        self.assertEqual([p["number"] for p in problems], [1])
+        self.assertIn("marker", problems[0]["problem"])
+        # 150 comments, one eligibility comment among the newest 100: an older one may name more releases.
+        got, problems = bp.suggestions([comments_node(2, ELIG.format("`1.3`"), total=150)])
+        self.assertEqual((got, [p["number"] for p in problems]), ({2: {"1.3"}}, [2]))
+        # ... unless the comments read already name every release.
+        got, problems = bp.suggestions([comments_node(3, ELIG.format("`1.3`, `1.2`, `1.1` and `1.0`"), total=150)])
+        self.assertEqual(problems, [])
+        # A sweep PR's long comment list is not a source PR's.
+        got, problems = bp.suggestions([comments_node(4, "x", total=300, base="agent/backport/sweep/1.3")])
+        self.assertEqual((got, problems), ({}, []))
+
+    def test_a4_closed_only_caveat_does_not_expire(self):
+        raw = raw_fixture()
+        raw["sweeps"].append(dict(raw["sweeps"][0], number=52, state="CLOSED", mergedAt=None, closedAt="2026-01-02T00:00:00Z",
+                                  body="## Applied\n| #9 | old | |\n"))
+        raw["boards"]["1.3"]["items"].append({"number": 9, "status": "Done", "statusAt": "2026-01-03T00:00:00Z",
+                                              "pr": {"number": 9, "title": "t9", "url": "https://x/9", "state": "MERGED",
+                                                     "mergedAt": "2025-12-01T00:00:00Z", "baseRefName": "main", "author": None}})
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        per = d["perRelease"]["1.3"]
+        self.assertEqual((per["closedOnlyBackported"], per["recentBackported"]), (1, 1))
+        self.assertIn({"number": 9, "release": "1.3"}, d["recent"])  # Done 341 days ago, still listed
+
+    @needs_node
+    def test_a4_a6_card_line_fold_and_waiting_tooltip(self):
+        raw = raw_fixture()
+        raw["sweeps"].append(dict(raw["sweeps"][0], number=52, state="CLOSED", mergedAt=None, closedAt="2026-12-02T00:00:00Z",
+                                  body="## Applied\n| #3 | three | |\n"))
+        items = raw["boards"]["1.3"]["items"]
+        for n in range(100, 125):  # 25 Done pairs, all listed in the merged sweep #50
+            items.append({"number": n, "status": "Done", "statusAt": f"2026-12-0{1 + n % 8}T00:00:00Z",
+                          "pr": {"number": n, "title": f"t{n}", "url": f"https://x/{n}", "state": "MERGED",
+                                 "mergedAt": "2026-11-01T00:00:00Z", "baseRefName": "main", "author": None}})
+        raw["sweeps"][0]["body"] += "".join(f"| #{n} | t | |\n" for n in range(100, 125))
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        got = page_run(d, "console.log(JSON.stringify({top: FAKE.els.recentTop.innerHTML, more: FAKE.els.recentMore.innerHTML,"
+                          " fold: FAKE.els.recentFold.hidden, btn: FAKE.els.recentToggle.textContent,"
+                          " tip: stateTip(DATA.rows.find(r => r.number === 3))}));")
+        self.assertEqual((got["top"].count("<tr>"), got["more"].count("<tr>")), (20, 6))
+        self.assertFalse(got["fold"])
+        self.assertEqual(got["btn"], "Show 6 more (26 in all)")
+        self.assertIn("not in an open or merged sweep (listed in closed sweep #52)", got["tip"])
+
+
+
+class Join(unittest.TestCase):
+    """The main page's backports number is the backports page's own number, from the same run's data.json."""
+
+    def main_and_backports(self, raw):
+        d = bp.build(raw, NOW, fetch=fake_fetch)
+        with tempfile.TemporaryDirectory() as out:
+            os.makedirs(os.path.join(out, "backports"))
+            with open(os.path.join(out, "backports", "data.json"), "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            summary = generate.read_backports(out)
+        data = {k: site_data()[k] for k in generate.SITE_PAGES[0][2] if k != "backports"} | {"backports": summary}
+        main = run_page("main.html", data, "console.log(JSON.stringify({card: FAKE.els.bpCards.innerHTML,"
+                        " note: FAKE.els.bpNote.textContent, links: FAKE.els.links.innerHTML}));", root="./")
+        page = page_run(d, "console.log(JSON.stringify({count: FAKE.els.count.textContent}));")
+        return main, page, d
+
+    @needs_node
+    def test_c2_number_matches_with_and_without_boards(self):
+        for raw, words in ((raw_fixture(eligibility=EL), "not backported yet (card not Done)"),
+                           (raw_fixture("HTTP 403", eligibility=EL), "tracked (boards not read")):
+            main, page, d = self.main_and_backports(raw)
+            n = re.search(r'<div class="v"><a href="\./backports/">(\d+)</a></div>', main["card"]).group(1)
+            self.assertEqual(page["count"], f"{n} of {n} rows")
+            self.assertIn(words, main["card"])
+            self.assertIn(f"{d['overview']['pairs']} (source PR, release) pairs tracked", main["links"])
+            self.assertIn(d["generatedAt"], main["note"])
+
+    def test_c2_missing_or_malformed_backports_data(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.assertIsNone(generate.read_backports(out))
+            os.makedirs(os.path.join(out, "backports"))
+            for body in ("{", '{"overview": {"pairs": "3"}}', "[]"):
+                with open(os.path.join(out, "backports", "data.json"), "w", encoding="utf-8") as f:
+                    f.write(body)
+                self.assertIsNone(generate.read_backports(out), body)
+
+    def test_c3_backports_page_loads_the_versioned_site_assets(self):
+        with tempfile.TemporaryDirectory() as out:
+            generate.write_assets(out)
+            with open(os.path.join(bp.HERE, "backports.html"), encoding="utf-8") as f:
+                page = generate.version_assets(f.read(), generate.asset_versions())
+            for name, v in generate.asset_versions().items():
+                self.assertIn(f'"../assets/{name}?v={v}"', page)
+                self.assertTrue(os.path.exists(os.path.join(out, "assets", name)))
 
 
 if __name__ == "__main__":

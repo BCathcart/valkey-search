@@ -7,19 +7,32 @@ been waited on, per-person queues, top-level statistics, and a sortable,
 filterable table of every open PR. It is built only from GitHub's pull request
 data and the reviewer pools file; it reads no issue.
 
+## Site
+
+One workflow run builds one site with four pages that share one look (`assets/shared.css`), one navigation and one set of helpers (`assets/shared.js`), loaded with the same `?v=<content hash>`:
+
+| Page | Address in the fork | Written by | Definitions |
+|---|---|---|---|
+| Main page | `/valkey-search/` | `generate.py` | this file, Site layout |
+| Reviewers | `/valkey-search/reviewers/` | `generate.py` | this file |
+| Authors | `/valkey-search/authors/` | `generate.py` | this file, Authors page |
+| Backports | `/valkey-search/backports/` | `backports.py` | [`README-backports.md`](README-backports.md) |
+
+The workflow runs `backports.py --out _site` first and `generate.py --out _site` second. `generate.py` reads `_site/backports/data.json` (`read_backports`) and puts the backports page's own numbers on the main page, so every number there is the same as on the page it links to. When that file is missing or malformed, `generate.py` logs a warning and the main page says the backports numbers were not available. `backports.py` alone gets `PROJECT_TOKEN` (the fork's secret `PROJECT_READER`); without it the backports page shows its documented page without the boards.
+
 ## Site layout
 
 `generate.py --out <dir>` fetches the data once and writes:
 
 | Path | Page |
 |---|---|
-| `<dir>/index.html` | Main page: the site title, what the site is and when it was generated, one link card per dashboard (Reviewers, Authors, Backports) with one sentence on what it counts, and five headline cards (open PRs, median age, needs first review, failing CI, merge conflicts), each the same number and words as on the reviewers page. The Backports card carries no number. A link to the old reviewers page address with a fragment (see Old links) goes on to the reviewers page. |
+| `<dir>/index.html` | Main page: the site title, what the site is and when it was generated, one link card per dashboard (Reviewers, Authors, Backports) with one sentence on what it counts, and five headline cards (open PRs, median age, needs first review, failing CI, merge conflicts), each the same number and words as on the reviewers page. The Backports link card says, in counted terms, how many (source PR, release) pairs the backports page tracks, across how many release branches, how many are not backported yet and how many open sweep PRs there are; "Backports now" shows one card with the backports page's headline number, the row count of its first table: with every board read, pairs not backported yet (card not Done); with some boards not read, the same, naming the releases whose pairs count whatever their card says; with no board read, every tracked pair ("boards not read, so Done pairs are included"). The note under it gives the backports data's own generation time. Without backports data the main page shows no backports number and says so (`backports` in `data.json` is then `null`; otherwise it holds `generatedAt`, `generatedAtIso`, `overview`, `windowDays` and `boardError` from `backports/data.json`). A link to the old reviewers page address with a fragment (see Old links) goes on to the reviewers page. |
 | `<dir>/reviewers/index.html` | The reviewers page described below. |
 | `<dir>/authors/index.html` | The authors page (see Authors page): each author's open PRs and how their review is going. |
 | `<dir>/assets/shared.css`, `<dir>/assets/shared.js` | Styles and helpers every page loads. |
 | `<dir>/data.json` | All of the data, for recounting by script. |
 
-`<dir>/backports/` is linked from every page but is written by a separate generator. Every page embeds the part of the data it shows (the main page only the top-level fields and `summary`), so it works when opened from a local folder (`file://`). All links between pages and to the assets are relative, because the site is served under a path prefix (`/valkey-search/` in a fork). Opened from a local folder, the links name `index.html` (a folder link would show a directory listing there).
+`<dir>/backports/` is written by `backports.py` (see Site). Every page embeds the part of the data it shows (the main page only the top-level fields, `summary` and `backports`), so it works when opened from a local folder (`file://`). All links between pages and to the assets are relative, because the site is served under a path prefix (`/valkey-search/` in a fork). Opened from a local folder, the links name `index.html` (a folder link would show a directory listing there).
 
 **Old links.** `/valkey-search/` used to be the reviewers page. When the main page is opened with a fragment that named an element of that page and that the main page does not have (`#count`, `#fChecks`, `#fDraft`, `#fStage`, `#idle`, `#idleNote`, `#people`, `#poolsNote`, `#prs`, `#q`, `#stageNote`, `#stages`), it replaces itself with `reviewers/` and the same fragment. The list is fixed and matched exactly; nothing else in the fragment is used. `#cards`, `#foot`, `#stale`, `#sub` and `#ago` exist on the main page too, so they stay there.
 
@@ -28,10 +41,11 @@ Every page starts with the same navigation (Home, Reviewers, Authors, Backports;
 ## Files
 
 - `generate.py`: fetches the data and writes the site (see Site layout) into an output directory. Python 3 standard library only.
+- `backports.py`, `backports.html`, `README-backports.md`, `tests/test_backports.py`: the backports page (see `README-backports.md`).
 - `main.html`, `reviewers.html`, `authors.html`: the page templates (`SITE_PAGES` in `generate.py` lists each one, where it is written and which data it embeds). The generator replaces the single `/*__DATA__*/null` placeholder in each with the data and fails if there is not exactly one.
 - `shared.css`, `shared.js`: what every page shares, copied to `assets/`: the colour variables (light and dark) and all styles; `esc`, `since`, `dur`, the pill and cell helpers (`checksCell`, `stageCell`, `reviewerCell`, `prCells`), the headline cards, table sorting, the navigation and the freshness line. A page defines `DATA` and `ROOT` (its relative path to the site root), loads `shared.js`, then runs its own code. Every page loads them as `assets/shared.css?v=<version>` and `assets/shared.js?v=<version>`, where the version is the first 10 hex digits of the file's SHA-256, written by `generate.py` (`asset_versions`, `version_assets`; the run fails if a template does not reference an asset exactly once). GitHub Pages lets browsers cache assets for 10 minutes, so without the version a cached older `shared.js` could meet a newer page and stop it.
 - `tests/test_generate.py`: standard-library `unittest` tests for reviewer classification, the Reviewed rule, trusted auto-assign comments, the pools fallback, waits, idle and its ranges, last activity, head-commit attribution, the next-move rule, failed-check counts, page labels, truncation, hostile titles and the site layout.
-- `../workflows/pr-review-dashboard.yml`: runs the tests and the generator on a schedule (minutes 7, 27 and 47 of every hour) and on manual dispatch, then deploys `_site` with `actions/upload-pages-artifact` and `actions/deploy-pages`. A push trigger on `crew/pr-review-dashboard-v2` exists only for the fork trial and must be removed before an upstream PR. The jobs run only in `valkey-io/valkey-search` and `BCathcart/valkey-search`; the fork clause is also trial-only and goes with the push trigger.
+- `../workflows/pr-review-dashboard.yml`: runs the tests and the two generators (backports first) on a schedule (minutes 7, 27 and 47 of every hour) and on manual dispatch, then deploys `_site` with `actions/upload-pages-artifact` and `actions/deploy-pages`. A push trigger on `crew/pr-review-dashboard-v2` exists only for the fork trial and must be removed before an upstream PR. The jobs run only in `valkey-io/valkey-search` and `BCathcart/valkey-search`; the fork clause is also trial-only and goes with the push trigger.
 
 The site is served with `data.json` at its root, so the same data can be checked by script.
 

@@ -1075,13 +1075,14 @@ def site_data():
     """fixture_data() with the top-level fields build() adds, as generate.py writes it."""
     d = fixture_data()
     d.update({"repo": "o/r", "poolsMissing": False, "generatedAt": "2026-12-10 00:00 UTC",
-              "generatedAtIso": GEN_ISO, "stageLabels": g.STAGES, "authors": g.authors(d["prs"], FIXTURE_NOW)})
+              "generatedAtIso": GEN_ISO, "stageLabels": g.STAGES, "authors": g.authors(d["prs"], FIXTURE_NOW),
+              "backports": None})
     return d
 
 
 # A fake DOM with just what the page scripts touch: elements by id, the PR table's header cells and tbody.
 FAKE_DOM = """globalThis.FAKE = (() => {
-  const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}});
+  const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}, setAttribute() {}});
   const els = {}, tbody = el();
   // HEADS (optional, set before this): [[num, key, label]] header cells; FAKE.click(label) clicks one.
   const heads = (globalThis.HEADS || []).map(([num, k, label]) => { const h = {label, dataset: {k},
@@ -1121,9 +1122,10 @@ class SiteTest(unittest.TestCase):
                     embedded[path] = json.loads(re.search(r"const DATA = (.*);\nconst ROOT", f.read()).group(1))
         # The reviewers page carries the same data as before; the main page only what it shows.
         self.assertEqual(embedded["reviewers/index.html"],
-                         json.loads(json.dumps({k: v for k, v in data.items() if k != "authors"})))
-        self.assertEqual(set(embedded["authors/index.html"]), set(data) - {"people", "poolsMissing"})
-        self.assertEqual(set(embedded["index.html"]), {"repo", "generatedAt", "generatedAtIso", "stageLabels", "summary"})
+                         json.loads(json.dumps({k: v for k, v in data.items() if k not in ("authors", "backports")})))
+        self.assertEqual(set(embedded["authors/index.html"]), set(data) - {"people", "poolsMissing", "backports"})
+        self.assertEqual(set(embedded["index.html"]), {"repo", "generatedAt", "generatedAtIso", "stageLabels", "summary",
+                                                       "backports"})
 
     def test_pages_load_shared_assets_by_relative_paths(self):
         for template, (root, label) in self.PAGES.items():
@@ -1164,7 +1166,8 @@ class SiteTest(unittest.TestCase):
         links = re.findall(r'<a href="([^"]*)"><b>([^<]*)</b><span>([^<]*)</span></a>', got["links"])
         self.assertEqual([(h, n) for h, n, _ in links], [("./reviewers/", "Reviewers"), ("./authors/", "Authors"),
                                                          ("./backports/", "Backports")])
-        self.assertNotRegex(links[2][2], r"\d")  # Backports carries no number yet
+        self.assertNotRegex(links[2][2], r"\d")  # no backports data in this run: no number
+        self.assertIn("not available", links[2][2])
         # Five of the reviewers page's cards, each with the same number and words there.
         rev = run_page("reviewers.html", site_data(), 'console.log(JSON.stringify(FAKE.els.cards.innerHTML));')
         card = re.compile(r'<div class="card" role="group" aria-label="[^"]*"><div class="v">(.*?)</div><div class="k">([^<]*)</div></div>')
@@ -1255,7 +1258,7 @@ class AuthorsTest(unittest.TestCase):
         finally:
             g.fetch_pools, g.fetch_prs = orig
         self.assertEqual(list(data), ["repo", "poolsMissing", "generatedAt", "generatedAtIso", "stageLabels", "summary",
-                                      "people", "prs", "authors"])
+                                      "people", "prs", "authors", "backports"])
         self.assertEqual(data["authors"], g.authors(data["prs"], NOW))
 
     @needs_node

@@ -102,7 +102,7 @@ function freshness() {
 
 // Headline cards: the same row on the main page and the reviewers page.
 const S = DATA.summary;
-const cards = [
+const cards = !S ? [] : [
   [S.open, "open PRs"],
   [dur(S.medianAgeSeconds), "median age"],
   [S.oldest ? `<a href="${esc(S.oldest.url)}">${dur(S.oldest.ageSeconds)}</a>` : "-", S.oldest ? `oldest (#${S.oldest.number})` : "oldest"],
@@ -118,7 +118,7 @@ const cards = [
   [dur(S.medianIdleHumanSeconds), "median idle (human)"],
 ];
 // Said under the cards on every page that shows them.
-const CARDS_NOTE = `Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). `
+const CARDS_NOTE = !S ? "" : `Each card counts PRs on its own, so one PR can be in several cards (for example failing CI and a merge conflict, or no human review and failing CI). `
   + `Drafts, needs first review and the three "waiting on" cards are turns: they never overlap and add up to the ${nPRs(S.open).replace(/ /, " open ")}. `
   + `The two \u2713 cards count approval tags, which a PR can have with any turn (for example waiting on reviewer and \u2713 first pass).`;
 // pick: the indexes of the cards to show (default all); note: the sentence under them.

@@ -18,8 +18,10 @@ release, its card on that board says "To be backported", or a sweep lists it.
 It counts as backported only when its card on that board says "Done".
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO (default
-valkey-io/valkey-search), PROJECT_TOKEN (optional, used for the boards
-instead of GITHUB_TOKEN). Definitions: README-backports.md.
+valkey-io/valkey-search), PROJECT_TOKEN (optional: the token that reads the
+boards; missing or empty means the boards are not read). Run it before
+generate.py with the same --out, so the main page can show this page's
+numbers. Definitions: README-backports.md.
 """
 
 import argparse
@@ -46,6 +48,14 @@ BOT_LOGIN = "valkeyrie-ops"
 # The bot compares the Status value case-insensitively (1.0 and 1.1 say "To Be Backported").
 MARKED = "to be backported"
 RECENT_DAYS = 30
+# Recently backported shows this many rows; the rest are folded behind one control on the page.
+RECENT_SHOWN = 20
+# The bot's eligibility comments are read on PRs merged into the default branch in the last WINDOW_DAYS days
+# (the bot itself finds PRs this way, eligibility.py: is:merged base:<default> merged:<window>), and on every
+# older PR a card or a sweep tracks. A suggestion on an older PR that nothing else tracks is not shown.
+WINDOW_DAYS = 120
+# The search API returns at most this many results per query.
+SEARCH_CAP = 1000
 
 STATES = ("suggested", "waiting", "not-merged", "other-card", "open-sweep", "merged", "attention", "skipped",
           "reverted", "closed", "backported")
@@ -68,6 +78,7 @@ query($owner:String!, $number:Int!, $cursor:String) {
   organization(login:$owner) {
     projectV2(number:$number) {
       title url
+      statusField: field(name:"Status") { __typename ... on ProjectV2SingleSelectField { options { name } } }
       items(first:100, after:$cursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -84,13 +95,15 @@ query($owner:String!, $number:Int!, $cursor:String) {
 ELIGIBILITY_SEARCH = """
 query($q:String!, $cursor:String) {
   search(query:$q, type:ISSUE, first:50, after:$cursor) {
+    issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number url
+      number url baseRefName
       comments(last:100) { totalCount nodes { author { __typename login } body } }
     } }
   }
 }"""
+COMMENT_FIELDS = "number url baseRefName comments(last:100) { totalCount nodes { author { __typename login } body } }"
 
 # The date the "How backporting works" text on the page and in README-backports.md
 # was last checked against valkey-ci-agent's docs/backport.md and scripts/backport/.
@@ -153,11 +166,13 @@ def parse_sweep_body(body, problems=None):
     or the "---" footer; rows whose first cell has no "#<number>" are ignored.
     When problems is a list, signs that the bot's body format changed are
     appended to it: an unknown "## " heading, table rows in a known section
-    that do not parse, or a non-empty body with none of the three sections.
-    A known section with no rows is not a problem.
+    that do not parse, a known section with "#<number>" text but no table row
+    (for example the rows turned into a list), or a non-empty body with none
+    of the three sections. A known section with no rows and no "#<number>" is
+    not a problem.
     """
     out = {"applied": [], "skipped": [], "attention": []}
-    cur, seen, unparsed = None, False, {}
+    cur, seen, unparsed, loose = None, False, {}, {}
     problems = [] if problems is None else problems
     for line in (body or "").splitlines():
         s = line.strip()
@@ -167,6 +182,8 @@ def parse_sweep_body(body, problems=None):
             if s.startswith("## ") and cur is None:
                 problems.append(f'unknown section "{s[3:].strip()[:60]}"')
             continue
+        if cur and not s.startswith("|") and re.search(r"#\d+\b", s):
+            loose[cur] = loose.get(cur, 0) + 1  # "#<number>" outside a table row, for example a list item
         if not cur or not s.startswith("|"):
             continue
         cells = split_row(s)
@@ -185,6 +202,9 @@ def parse_sweep_body(body, problems=None):
         out[cur].append(row)
     for sec, k in unparsed.items():
         problems.append(f"{k} table row{'s' if k > 1 else ''} under {sec} not understood")
+    for sec, k in loose.items():
+        if not out[sec] and sec not in unparsed:
+            problems.append(f"{sec} has {k} line{'s' if k > 1 else ''} with a #<number> but no table row")
     if (body or "").strip() and not seen:
         problems.append("no Applied, Skipped or Needs attention section")
     return out
@@ -213,30 +233,44 @@ def is_bot_author(author):
     return a.get("__typename") == "Bot" and (a.get("login") or "").lower().startswith(BOT_LOGIN)
 
 
-def suggestions(prs):
-    """({source PR number: set of releases}, [problems]) from search nodes with their comments.
+ELIGIBILITY_PHRASE = "eligible for backport"
+
+
+def suggestions(prs, releases=tuple(BOARDS)):
+    """({source PR number: set of releases}, [problems]) from PR nodes with their last comments.
 
     Only comments by the bot that carry the marker count. A PR with two such
-    comments gets the union of their releases. A marker comment that does not
-    parse is a problem (the bot's format changed), not an empty suggestion.
+    comments gets the union of their releases. Signs that the bot's format
+    changed are problems, not empty suggestions: a marker comment that does
+    not parse, and a bot comment that says "eligible for backport" without
+    the marker. When only the newest comments of a PR were read, an unseen
+    comment could name more releases, so that is a problem too, unless the
+    comments read already name every release in releases. Sweep PRs (base
+    agent/backport/sweep/...) are not source PRs and are skipped.
     """
     out, problems = {}, []
     for pr in prs:
+        if (pr.get("baseRefName") or "").startswith(SWEEP_HEAD):
+            continue
         conn = pr.get("comments") or {}
-        found = False
-        for c in conn.get("nodes") or []:
-            if not c or ELIGIBILITY_MARKER not in (c.get("body") or "") or not is_bot_author(c.get("author")):
+        nodes = [c for c in conn.get("nodes") or [] if c]
+        note = lambda p: problems.append({"number": pr["number"], "url": https(pr.get("url")), "problem": p})
+        for c in nodes:
+            body = c.get("body") or ""
+            if not is_bot_author(c.get("author")):
                 continue
-            found = True
-            rels = parse_eligibility(c.get("body"))
+            if ELIGIBILITY_MARKER not in body:
+                if ELIGIBILITY_PHRASE in body.lower():
+                    note(f'a comment by the bot says "{ELIGIBILITY_PHRASE}" but has no {ELIGIBILITY_MARKER} marker')
+                continue
+            rels = parse_eligibility(body)
             if rels is None:
-                problems.append({"number": pr["number"], "url": https(pr.get("url")),
-                                 "problem": "the bot's eligibility comment does not parse"})
+                note("the bot's eligibility comment does not parse")
                 continue
             out.setdefault(pr["number"], set()).update(rels)
-        if not found and (conn.get("totalCount") or 0) > len(conn.get("nodes") or []):
-            problems.append({"number": pr["number"], "url": https(pr.get("url")),
-                             "problem": f"only the last {len(conn.get('nodes') or [])} of {conn['totalCount']} comments were read and none is the bot's eligibility comment"})
+        total = conn.get("totalCount") or 0
+        if total > len(nodes) and not set(releases) <= out.get(pr["number"], set()):
+            note(f"only the last {len(nodes)} of {total} comments were read, so an older eligibility comment may be missed")
     return out, problems
 
 
@@ -376,10 +410,13 @@ def classify(sweeps, reverts, status, sources=None, suggested=None):
 
 # --- fetching -------------------------------------------------------------
 
-def search_all(token, q, query=SWEEP_SEARCH):
+def search_all(token, q, query=SWEEP_SEARCH, counts=None):
+    """Every node of a search; counts["issueCount"] gets GitHub's total when the query asks for it."""
     nodes, cursor = [], None
     while True:
         conn = generate.graphql(token, query, {"q": q, "cursor": cursor})["search"]
+        if counts is not None and "issueCount" in conn:
+            counts["issueCount"] = conn["issueCount"]
         nodes.extend(n for n in conn["nodes"] if n)
         if not conn["pageInfo"]["hasNextPage"]:
             return nodes
@@ -412,6 +449,9 @@ def fetch_board(token, number, repo_full):
         if proj is None:
             raise BoardUnavailable(f"project {number} not visible to this token")
         title, url = proj["title"], proj["url"]
+        sf = proj.get("statusField") or {}
+        # None: the board has no single-select field named "Status"; else the names of its options.
+        options = [o.get("name") for o in sf.get("options") or []] if sf.get("__typename") == "ProjectV2SingleSelectField" else None
         conn = proj["items"]
         for it in conn["nodes"]:
             c = it.get("content") or {}
@@ -421,16 +461,29 @@ def fetch_board(token, number, repo_full):
             items.append({"number": c["number"], "status": st.get("name"), "statusAt": st.get("updatedAt"),
                           "updatedAt": it.get("updatedAt"), "pr": c})
         if not conn["pageInfo"]["hasNextPage"]:
-            return title, url, items
+            return title, url, items, options
         cursor = conn["pageInfo"]["endCursor"]
 
 
-def board_problem(items):
+def board_problem(items, options=()):
     """Why a board's Status data cannot be trusted, or None.
 
+    options: the names of the Status field's options as read from the board,
+    None when the board has no single-select "Status" field, or () when they
+    were not read (old raw data). The bot compares the values
+    case-insensitively, so a missing "To be backported" or "Done" option means
+    the bot's own values changed, even while old cards still hold one of them.
     fieldValueByName(name:"Status") returns null for every item when the field
     is missing or renamed; no item with a known value means the values changed.
     """
+    if options is None:
+        return 'the board has no single-select "Status" field (it may have been renamed)'
+    if options:
+        names = {norm(o) for o in options}
+        missing = [label for key, label in ((MARKED, "To be backported"), (DONE, "Done")) if key not in names]
+        if missing:
+            want = " or ".join('"' + m + '"' for m in missing)
+            return f"the Status field has no {want} option (its options: {', '.join(options)[:200]})"
     if not items:
         return None
     if all(it.get("status") is None for it in items):
@@ -452,24 +505,56 @@ def fetch_by_number(token, owner, repo, numbers, fields):
     return out
 
 
-def fetch_raw(token, owner, repo, board_token):
-    """Every API answer the page is built from, kept as-is so it can be recounted."""
+NO_PROJECT_TOKEN = "no PROJECT_TOKEN was given to this run"
+
+
+def tracked_numbers(sweeps, boards):
+    """Source PRs a sweep body lists or a card marks "To be backported" (raw API answers, before build)."""
+    nums = set()
+    for pr in sweeps:
+        if release_of(pr):
+            nums |= {r["number"] for sec in parse_sweep_body(pr.get("body")).values() for r in sec}
+    for b in boards.values():
+        nums |= {it["number"] for it in b["items"] if norm(it.get("status")) == MARKED}
+    return nums
+
+
+def fetch_raw(token, owner, repo, board_token, now):
+    """Every API answer the page is built from, kept as-is so it can be recounted.
+
+    board_token None or empty: the boards are not read (the documented page without boards).
+    """
     full = f"{owner}/{repo}"
     sweeps = search_all(token, f'repo:{full} is:pr in:title "Backport sweep for"')
     reverts = search_all(token, f'repo:{full} is:pr is:merged in:title "Revert" "Backport sweep for"')
-    # One search page per 50 PRs the bot commented on (its sweeps included), with
-    # their last 100 comments: no per-PR reads of every merged PR.
-    eligibility = search_all(token, f"repo:{full} is:pr commenter:app/{BOT_LOGIN}", ELIGIBILITY_SEARCH)
     boards, board_error = {}, None
-    try:
-        for rel, num in BOARDS.items():
-            title, url, items = fetch_board(board_token, num, full)
-            boards[rel] = {"project": num, "title": title, "url": url, "items": items}
-    except BoardUnavailable as e:
-        board_error = str(e)
-        boards = {}
-        print(f"warning: project boards unavailable ({board_error}); the page shows sweep data only", file=sys.stderr)
-    return {"sweeps": sweeps, "reverts": reverts, "eligibility": eligibility, "boards": boards, "boardError": board_error}
+    if not board_token:
+        board_error = NO_PROJECT_TOKEN
+    else:
+        try:
+            for rel, num in BOARDS.items():
+                title, url, items, options = fetch_board(board_token, num, full)
+                boards[rel] = {"project": num, "title": title, "url": url, "items": items, "statusOptions": options}
+        except BoardUnavailable as e:
+            board_error = str(e)
+            boards = {}
+    if board_error:
+        print(f"warning: project boards not read ({board_error}); the page shows the bot's comments and the sweeps only",
+              file=sys.stderr)
+    # The bot's eligibility comments, found the way the bot finds PRs (eligibility.py: merged into the default
+    # branch in a time window), one search page per 50 PRs with their last 100 comments. Not commenter:, which
+    # misses most of them. Then the same comments of every older PR a sweep or a card tracks, 40 per call.
+    default = generate.graphql(token, "query($o:String!,$r:String!){repository(owner:$o,name:$r){defaultBranchRef{name}}}",
+                               {"o": owner, "r": repo})["repository"]["defaultBranchRef"]["name"]
+    since = (now - timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%d")
+    q = f"repo:{full} is:pr is:merged base:{default} merged:>={since}"
+    counts = {}
+    eligibility = search_all(token, q, ELIGIBILITY_SEARCH, counts)
+    extra_nums = tracked_numbers(sweeps, boards) - {n["number"] for n in eligibility}
+    extra = list(fetch_by_number(token, owner, repo, extra_nums, COMMENT_FIELDS).values()) if extra_nums else []
+    return {"sweeps": sweeps, "reverts": reverts, "eligibility": eligibility, "eligibilityExtra": extra,
+            "eligibilityQuery": q, "eligibilityCount": counts.get("issueCount"), "defaultBranch": default,
+            "windowDays": WINDOW_DAYS, "windowFrom": since, "boards": boards, "boardError": board_error}
 
 
 # --- building -------------------------------------------------------------
@@ -501,7 +586,13 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
         if hit and hit[0] in by_num and by_num[hit[0]]["release"] == hit[1]:
             reverts[hit[0]] = {"number": pr["number"], "url": https(pr.get("url")), "mergedAt": pr["mergedAt"]}
 
-    sugg, elig_warnings = suggestions(raw.get("eligibility") or [])
+    read = {}
+    for pr in (raw.get("eligibility") or []) + (raw.get("eligibilityExtra") or []):
+        read.setdefault(pr["number"], pr)
+    sugg, elig_warnings = suggestions(list(read.values()))
+    if (raw.get("eligibilityCount") or 0) > SEARCH_CAP:
+        elig_warnings.append({"number": None, "url": None, "problem":
+                              f"the search for merged PRs found {raw['eligibilityCount']} but returns at most {SEARCH_CAP}, so some PRs' comments were not read"})
     for w in elig_warnings:
         print(f"warning: PR #{w['number']}: {w['problem']}", file=sys.stderr)
 
@@ -512,7 +603,7 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
         for rel, b in raw["boards"].items():
             for it in b["items"]:
                 board_prs[it["number"]] = it["pr"]
-            problem = board_problem(b["items"])
+            problem = board_problem(b["items"], b.get("statusOptions", ()))
             if problem:
                 board_problems[rel] = problem
                 print(f"warning: board {rel} (project {b['project']}): {problem}; "
@@ -560,10 +651,13 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             open_prs.append(p)
 
     # Recently backported: rows whose card says Done, by the time the Status value
-    # was last set (the closest the API gives to "became Done").
+    # was last set (the closest the API gives to "became Done"). A Done pair whose
+    # only sweeps were closed unmerged stays listed whatever its age, so its caveat
+    # cannot leave the page while the pair still counts as backported.
     cutoff = now - timedelta(days=RECENT_DAYS)
-    recent = sorted((r for r in rows if r["state"] == "backported" and r["cardAt"]
-                     and generate.parse_ts(r["cardAt"]) >= cutoff), key=lambda r: r["cardAt"], reverse=True)
+    in_window = lambda r: bool(r["cardAt"]) and generate.parse_ts(r["cardAt"]) >= cutoff
+    recent = sorted((r for r in rows if r["state"] == "backported" and (in_window(r) or r["closedOnly"])),
+                    key=lambda r: r["cardAt"] or "", reverse=True)
 
     releases = sorted({s["release"] for s in sweeps} | set(BOARDS) | {r["release"] for r in rows},
                       key=lambda r: [int(x) if x.isdigit() else 0 for x in r.split(".")])
@@ -584,16 +678,30 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
             "mergedSweeps": sum(1 for s in ss if s["state"] == "merged"),
             "closedSweeps": sum(1 for s in ss if s["state"] == "closed"),
             "revertedSweeps": sum(1 for s in ss if s["number"] in reverts),
-            "recentBackported": sum(1 for r in recent if r["release"] == rel),
+            "recentBackported": sum(1 for r in recent if r["release"] == rel and in_window(r)),
+            "closedOnlyBackported": sum(1 for r in rr if r["state"] == "backported" and r["closedOnly"]),
             "project": BOARDS.get(rel),
             "boardUrl": https((raw["boards"].get(rel) or {}).get("url")),
         }
+    unfinished = [r for r in rows if r["state"] != "backported"]
     return {
         "repo": raw.get("repo"), "generatedAt": now.strftime("%Y-%m-%d %H:%M UTC"),
-        "generatedAtIso": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "recentDays": RECENT_DAYS,
+        "generatedAtIso": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "recentDays": RECENT_DAYS, "recentShown": RECENT_SHOWN,
         "boardsRead": boards_ok and not board_problems, "boardError": raw.get("boardError"),
         "boardProblems": board_problems, "sweepWarnings": sweep_warnings, "eligibilityWarnings": elig_warnings,
-        "eligibilityPRs": len(raw.get("eligibility") or []), "suggestedPRs": len(sugg),
+        "eligibilityPRs": len(read), "eligibilityWindowPRs": len(raw.get("eligibility") or []),
+        "eligibilityExtraPRs": len(raw.get("eligibilityExtra") or []), "suggestedPRs": len(sugg),
+        "windowDays": raw.get("windowDays", WINDOW_DAYS), "windowFrom": raw.get("windowFrom"),
+        "defaultBranch": raw.get("defaultBranch"),
+        # What the main page shows about this page; the same numbers this page shows (see README-backports.md).
+        "overview": {
+            "pairs": len(rows), "unfinished": len(unfinished),
+            "suggested": sum(1 for r in rows if r["state"] == "suggested"),
+            "anyBoardRead": any(p["boardRead"] for p in per.values()),
+            "boardsRead": boards_ok and not board_problems,
+            "unreadBoards": [rel for rel in releases if not per[rel]["boardRead"] and per[rel]["project"]],
+            "releases": len(releases), "openSweeps": len(open_prs),
+        },
         "processChecked": PROCESS_CHECKED,
         "releases": releases, "perRelease": per, "rows": rows, "sweepFixes": fixes,
         "openSweeps": open_prs, "recent": [{"number": r["number"], "release": r["release"]} for r in recent],
@@ -613,13 +721,17 @@ def main():
         sys.exit("GITHUB_TOKEN is required")
     owner, repo = os.environ.get("TARGET_REPO", "valkey-io/valkey-search").split("/")
     now = datetime.now(timezone.utc)
-    raw = fetch_raw(token, owner, repo, os.environ.get("PROJECT_TOKEN") or token)
+    # Missing or empty: the boards are not read, and the page says so (the workflow passes an unset secret as "").
+    raw = fetch_raw(token, owner, repo, os.environ.get("PROJECT_TOKEN") or None, now)
     raw["repo"] = f"{owner}/{repo}"
     data = build(raw, now, token, owner, repo)
+    data["apiCalls"] = generate.API_CALLS["n"]
     with open(os.path.join(HERE, "backports.html"), encoding="utf-8") as f:
-        page = generate.render(f.read(), data)
+        # Versioned before the data goes in, as generate.write_site does.
+        page = generate.render(generate.version_assets(f.read(), generate.asset_versions()), data)
     out = os.path.join(args.out, "backports")
     os.makedirs(out, exist_ok=True)
+    generate.write_assets(args.out)
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(out, "data.json"), "w", encoding="utf-8") as f:
@@ -629,8 +741,9 @@ def main():
             json.dump(raw | {"generatedAtIso": data["generatedAtIso"]}, f, indent=1)
     waiting = sum(1 for r in data["rows"] if r["state"] == "waiting")
     print(f"{len(data['rows'])} source PR rows ({waiting} waiting), {len(data['openSweeps'])} open sweeps, "
-          f"{data['eligibilityPRs']} PRs with bot comments read ({data['suggestedPRs']} with a suggestion), "
-          f"boards {'read' if data['boardsRead'] else 'NOT fully read'} -> {out}/")
+          f"comments of {data['eligibilityPRs']} PRs read ({data['eligibilityWindowPRs']} merged since {data['windowFrom']}, "
+          f"{data['eligibilityExtraPRs']} older tracked), {data['suggestedPRs']} with a suggestion, "
+          f"boards {'read' if data['boardsRead'] else 'NOT fully read'}, {data['apiCalls']} API calls -> {out}/")
 
 
 if __name__ == "__main__":

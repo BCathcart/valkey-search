@@ -4,7 +4,8 @@
 Reads open PRs and the reviewer pools (.github/reviewer-pools.json) from the
 upstream repo once and writes the site into <out>: index.html (main page),
 reviewers/index.html, authors/index.html, assets/ (shared CSS and JS) and
-data.json. It reads no
+data.json. backports.py writes backports/ into the same <out> first; the main
+page shows that page's numbers from backports/data.json. It reads no
 issue. Definitions are this dashboard's own; see README.md.
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
@@ -30,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLACEHOLDER = "/*__DATA__*/null"
 # Pages of the site: (template, output path under <out>, the data.json keys the page embeds).
 SITE_PAGES = (
-    ("main.html", "index.html", ("repo", "generatedAt", "generatedAtIso", "stageLabels", "summary")),
+    ("main.html", "index.html", ("repo", "generatedAt", "generatedAtIso", "stageLabels", "summary", "backports")),
     ("reviewers.html", "reviewers/index.html",
      ("repo", "poolsMissing", "generatedAt", "generatedAtIso", "stageLabels", "summary", "people", "prs")),
     ("authors.html", "authors/index.html",
@@ -114,7 +115,12 @@ def is_bot(actor):
     return low.endswith("[bot]") or any(s in low for s in BOT_STEMS)
 
 
+# API requests made by this process (a retry of the same request is not counted again); printed by main().
+API_CALLS = {"n": 0}
+
+
 def request(url, token, body=None, attempts=3):
+    API_CALLS["n"] += 1
     req = urllib.request.Request(url, data=body, headers={
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -688,6 +694,7 @@ def build(token, owner, repo, now):
         "stageLabels": STAGES,
         "summary": summarize(prs, now), "people": people(prs, fp_pool, mt_pool), "prs": prs,
         "authors": authors(prs, now),
+        "backports": None,  # main() fills it from backports/data.json (read_backports)
     }
 
 
@@ -711,6 +718,33 @@ def version_assets(page, versions):
     return page
 
 
+def write_assets(out):
+    os.makedirs(os.path.join(out, "assets"), exist_ok=True)
+    for name in ASSETS:
+        shutil.copyfile(os.path.join(HERE, name), os.path.join(out, "assets", name))
+
+
+# What the main page shows about the backports page (backports.py writes it first, into the same <out>).
+BACKPORT_KEYS = ("generatedAt", "generatedAtIso", "overview", "windowDays", "boardError")
+
+
+def read_backports(out):
+    """The backports page's own numbers from <out>/backports/data.json, or None (with a warning) when that file is
+    missing or malformed: the main page then says the backports numbers are not available."""
+    path = os.path.join(out, "backports", "data.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        s = d["overview"]
+        if not all(isinstance(s.get(k), int) and not isinstance(s.get(k), bool) for k in ("pairs", "unfinished", "releases")):
+            raise ValueError("overview counts are not integers")
+        return {k: d.get(k) for k in BACKPORT_KEYS}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"warning: backports data not available ({path}: {e}); the main page shows no backports numbers",
+              file=sys.stderr)
+        return None
+
+
 def write_site(out, data):
     """Write every page, the shared assets and data.json into out. All pages come from the same data."""
     versions = asset_versions()
@@ -721,9 +755,7 @@ def write_site(out, data):
         os.makedirs(os.path.dirname(os.path.join(out, path)), exist_ok=True)
         with open(os.path.join(out, path), "w", encoding="utf-8") as f:
             f.write(page)
-    os.makedirs(os.path.join(out, "assets"), exist_ok=True)
-    for name in ASSETS:
-        shutil.copyfile(os.path.join(HERE, name), os.path.join(out, "assets", name))
+    write_assets(out)
     with open(os.path.join(out, "data.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
 
@@ -738,10 +770,12 @@ def main():
     owner, repo = os.environ.get("TARGET_REPO", "valkey-io/valkey-search").split("/")
 
     data = build(token, owner, repo, datetime.now(timezone.utc))
+    # backports.py runs first with the same --out; its numbers go on the main page.
+    data["backports"] = read_backports(args.out)
     write_site(args.out, data)
     s = data["summary"]
     print(f"{s['open']} open PRs, {len(data['people'])} people, {len(data['authors'])} authors, "
-          f"median age {s['medianAge']}d -> {args.out}/")
+          f"median age {s['medianAge']}d, {API_CALLS['n']} API calls -> {args.out}/")
 
 
 if __name__ == "__main__":
