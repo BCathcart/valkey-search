@@ -125,9 +125,11 @@ input[type=search] { width: 280px; }
 #recentFold button { background: var(--card); color: var(--link); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; }
 #recentFold button:focus-visible { outline: 2px solid var(--link); }
 footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
+@media (max-width: 639px) {
+  .dash { grid-auto-rows: auto; }  /* one column (two 300px tiles no longer fit): each as tall as its content */
+}
 @media (max-width: 760px) {
   body { padding: 12px; }
-  .dash { grid-auto-rows: auto; }  /* stacked in one column: same width, each as tall as its content */
   .people-head { display: none; }
   details.person > summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   details.person > summary .who { grid-column: 1 / -1; }

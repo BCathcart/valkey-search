@@ -82,7 +82,7 @@ Where each rule lives, the page code that shows it, and the tests that fail when
 
 ### Home
 
-The site title, one line on what the site is with the generated time, then one panel per dashboard in the nav's order, all three the same size (in one row on wide screens, stacked on narrow ones), each a single link with the dashboard's name, one line on who uses it and for what, and its own headline numbers:
+The site title, one line on what the site is with the generated time, then one panel per dashboard in the nav's order, all three the same size (one row on wide screens, two plus one on middle widths, stacked on narrow ones), each a single link with the dashboard's name, one line on who uses it and for what, and its own headline numbers:
 
 - **Review Tracking**: open PRs, needs first review, waiting on reviewer, median age, each the number of that page's card with the card's term (the card's whole label, such as "needs first review (no human GitHub review, non-draft; PR comments not read)", is the tooltip).
 - **Backport Tracking**: not backported yet (the rows of its per-release tables added up, `overview.unfinished`; the tooltip has the page's whole label: with every board read "not backported yet (board status not Done)", with some boards not read "not backported yet (board status not Done), plus every tracked pair of 1.3 (board not read)", with none read the label is "tracked backports" and the tooltip "tracked (boards not read, so Done pairs are included)"), suggested (`overview.suggested`, "suggested, waiting on a maintainer" with every board read, else "suggested"), open sweep PRs.
