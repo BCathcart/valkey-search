@@ -21,7 +21,7 @@ Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO (default
 valkey-io/valkey-search), PROJECT_TOKEN (optional: the token that reads the
 boards; missing or empty means the boards are not read). Run it before
 generate.py with the same --out, so the main page can show this page's
-numbers. Definitions: ../README-backports.md.
+numbers. Design notes: ../docs/backport-tracking.md.
 """
 
 import argparse
@@ -110,7 +110,7 @@ query($q:String!, $cursor:String) {
 }"""
 COMMENT_FIELDS = "number url baseRefName comments(last:100) { totalCount nodes { author { __typename login } body } }"
 
-# The date the "How backporting works" text on the page and in README-backports.md
+# The date the "How backporting works" text on the page and in docs/backport-tracking.md
 # was last checked against valkey-ci-agent's docs/backport.md and scripts/backport/.
 PROCESS_CHECKED = "2026-12-10"
 
@@ -713,7 +713,7 @@ def recently_backported(rows, now):
 
 def per_release(raw, rows, fixes, sweeps, reverts, status, board_problems, recent, now):
     """(releases, perRelease): every release a sweep, BOARDS or a row names, in version order, and per release its
-    counts by state and the board facts the page prints (README-backports.md, "perRelease")."""
+    counts by state and the board facts the page prints (docs/backport-tracking.md, "data.json")."""
     releases = sorted({s["release"] for s in sweeps} | set(BOARDS) | {r["release"] for r in rows},
                       key=lambda r: [int(x) if x.isdigit() else 0 for x in r.split(".")])
     in_scope = {(r["number"], r["release"]) for r in rows} | {(f["number"], f["release"]) for f in fixes}
@@ -775,7 +775,7 @@ def build(raw, now, token=None, owner=None, repo=None, fetch=None):
         "eligibilityExtraPRs": len(raw.get("eligibilityExtra") or []), "suggestedPRs": len(sugg),
         "windowDays": raw.get("windowDays", WINDOW_DAYS), "windowFrom": raw.get("windowFrom"),
         "defaultBranch": raw.get("defaultBranch"),
-        # What the main page shows about this page; the same numbers this page shows (see README-backports.md).
+        # What the main page shows about this page; the same numbers this page shows (see docs/backport-tracking.md).
         "overview": {
             "pairs": len(rows), "unfinished": len(unfinished),
             "suggested": sum(1 for r in rows if r["state"] == "suggested"),

@@ -6,7 +6,7 @@ upstream repo once and writes the site into <out>: index.html (main page),
 reviewers/index.html, authors/index.html, assets/ (shared CSS and JS) and
 data.json. backports.py writes backports/ into the same <out> first; the main
 page shows that page's numbers from backports/data.json. It reads no
-issue. Definitions are this dashboard's own; see ../README.md.
+issue. Definitions are this dashboard's own; see ../docs/overview.md.
 
 Standard library only. Env: GITHUB_TOKEN (required), TARGET_REPO
 (default valkey-io/valkey-search).
@@ -87,7 +87,7 @@ MT_RE = re.compile(r"(?m)^[ \t]*(?:[-*+][ \t]+)?\*\*Maintainer Reviewer:\s*@([A-
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 BOT_STEMS = ("coderabbit", "greptile", "sonarcloud", "codecov", "dependabot", "github-actions")
 STATE_MAP = {"APPROVED": "Approved", "CHANGES_REQUESTED": "Changes requested", "COMMENTED": "Commented"}
-# Turn values (data.json "stage"), in rule order: who acts next. See turn() and README.md.
+# Turn values (data.json "stage"), in rule order: who acts next. See turn() and docs/review-tracking.md.
 STAGES = {
     "draft": "Draft",
     "merge": "Waiting on merge",
@@ -699,7 +699,7 @@ def idle_ranges(idle):
 
 def summarize(prs, now):
     """data.json "summary": the top-level counts of the shaped PRs (shape()); now: the generation time.
-    Which counts overlap and which add up to the open PRs: README.md, Definitions (Overlaps)."""
+    Which counts overlap and which add up to the open PRs: docs/review-tracking.md, "Page"."""
     ages = [p["ageDays"] for p in prs]
     # By the exact open time: two PRs in the same 0.1-day step must not put the younger one here.
     oldest = min(prs, key=lambda p: parse_ts(p["createdAt"]), default=None)

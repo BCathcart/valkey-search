@@ -182,8 +182,8 @@ class BackportPageTest(unittest.TestCase):
                          ("Bot, then a maintainer", "Bot opens a sweep PR"), ("Bot", "Board status turns Done")])
         self.assertEqual([re.findall(r">([^<]+)</span>", p) for _, _, _, p in steps],
                          [["suggested"], ["waiting"], ["in open sweep", "needs attention", "skipped", "sweep merged"], ["backported"]])
-        # Each step's sentence states what the README says of that step.
-        readme = read_src("README-backports.md", ".")
+        # Each step's sentence states what the design note says of that step.
+        readme = read_src("backport-tracking.md", "docs")
         for (_, _, text, _), facts in zip(steps, (("valkeyrie-ops", "release branches it thinks the fix applies to"),
                                                   ("project board", '"To be backported"', "the only"),
                                                   ('"[backport] Backport sweep for &lt;release&gt;"', "reviews and merges"),
@@ -204,8 +204,8 @@ class BackportPageTest(unittest.TestCase):
             got = backports_page(d, "console.log(JSON.stringify(Object.values(FAKE.els).map(e => e.innerHTML + ' ' + e.textContent)"
                               ".concat(DATA.rows.map(stateTip))));")
             static = re.sub(r"<script>.*?</script>", "", read_src("backports.html"), flags=re.S)
-            # The README names the renamed data fields once, in quotes; that is the only "card" left there.
-            readme = re.sub(r'"card"|`card`|`cardAt`|`other-card`', "", read_src("README-backports.md", "."))
+            # The design note may name the renamed data fields in quotes; no other "card" is allowed there.
+            readme = re.sub(r'"card"|`card`|`cardAt`|`other-card`', "", read_src("backport-tracking.md", "docs"))
             for text in got + [static, readme]:
                 self.assertIsNone(re.search(r"\bcards?\b", text, re.I), re.search(r".{60}\bcards?\b.{60}", text, re.I | re.S))
         self.assertNotIn('"card"', json.dumps(release_tables_data()["rows"]))
