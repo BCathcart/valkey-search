@@ -14,7 +14,7 @@ GitHub's data, writes HTML pages plus `data.json`, and deploys them. The site ha
 ## Folders
 
 - `generator/`: the two Python generators, `generate.py` (Home, Review Tracking, Author View) and
-  `backports.py` (Backport Tracking). Python 3 standard library only.
+  `backports.py` (Backport Tracking). Python 3.9 or later, standard library only.
 - `pages/`: the HTML templates and the CSS and JavaScript every page shares.
 - `tests/`: `unittest` tests. The tests that run page JavaScript need `node`; without it they are
   skipped locally and fail on GitHub Actions.
@@ -51,7 +51,8 @@ Environment:
 The workflow runs at minutes 7, 27 and 47 of every hour and on manual dispatch. It runs the tests;
 then `backports.py` and `generate.py` write `_site`, in that order, and the workflow deploys `_site`
 with `actions/upload-pages-artifact` and `actions/deploy-pages`. A failed run deploys nothing, so the last
-good site stays up.
+good site stays up. The build job has a repository guard (`if:` in the workflow), so in a fork with
+Actions enabled it is skipped unless the fork is listed there.
 
 One-time setup by a repository admin:
 
@@ -60,9 +61,8 @@ One-time setup by a repository admin:
    organisation's project boards, such as a classic personal access token with the `read:project`
    scope. The workflow's own `GITHUB_TOKEN` cannot read organisation projects. The workflow passes the
    secret on as it is, so a GitHub App is not enough by itself: its installation tokens expire after
-   an hour, and the workflow has no step that mints one per run.
-   Without the secret, Backport Tracking still publishes, says at the top that the boards were not
-   read, and shows only what the bot's comments and the sweep PRs say.
+   an hour, and the workflow has no step that mints one per run. Without the secret, Backport Tracking
+   still publishes without the board data ([Project boards](docs/backport-tracking.md#project-boards)).
 3. Run the workflow once from **Actions > PR Review Dashboard > Run workflow**.
 
 GitHub runs scheduled workflows only from the default branch.

@@ -1,7 +1,11 @@
 # Overview
 
-This note describes how the dashboard works today and why. It is a description of the current code,
-not a requirement on future changes.
+This note describes how the dashboard works today and why. It and the notes below describe the current
+code, not a requirement on future changes.
+
+- [README](../README.md): what the site is, how to run it and how it deploys.
+- [Review Tracking](review-tracking.md), [Backport Tracking](backport-tracking.md),
+  [Author View](author-view.md): one note per dashboard.
 
 ## One run
 
@@ -66,7 +70,8 @@ and boards that cannot be read ([Backport Tracking](backport-tracking.md#project
   hours ("<1h" under an hour), otherwise to whole days. The pages compute it from timestamps;
   medians come from exact fields in seconds. The `...Days` fields in `data.json` are rounded to
   0.1 day and are not used for printed durations.
-- **Links**: Backport Tracking puts only `https://` URLs from its data into an `href` (`https()`).
+- **Links**: Backport Tracking puts only `https://` URLs from its data into an `href`: `https()` in
+  `backports.py` when it writes the data, and `httpsUrl` in `backports.html` when the page reads it.
 
 ## Home
 
@@ -77,10 +82,8 @@ navigation's order, each with a link and that dashboard's headline numbers:
   from the same headline cards (`summary`).
 - Backport Tracking: not backported yet (`overview.unfinished`), suggested, open sweep PRs, from
   `backports` in `data.json`. A note under the panel says what was not read.
-- Author View: authors with open PRs, and PRs waiting on author (from `authors`).
-
-`/valkey-search/` used to be the reviewers page. A Home address whose fragment names an element of
-that old page (`OLD_REVIEWER_IDS`) redirects to `reviewers/` with the same fragment.
+- Author View: authors with open PRs (the length of `authors`) and PRs waiting on author
+  (`summary.stages.author`).
 
 ## Adding a page
 
@@ -92,7 +95,7 @@ panel on Home if it has headline numbers.
 
 Python names are in `generator/generate.py` unless marked `backports.py`. Page names are in
 `pages/shared.js` unless a template is named. Tests are `file.Class` under `tests/`.
-`test_site.ChangeGuideTest` checks that every name in this table exists.
+`test_site.WhereThingsAreTest` checks that every name in this table exists.
 `tests/test_output_golden.py` compares the whole data of both generators with `tests/fixtures/`.
 
 | Rule | Python | Page | Tests |

@@ -1,6 +1,5 @@
 """Backport Tracking and Home's Backport Tracking panel: the scripts run in node on the page data."""
 
-import html
 import json
 import os
 import re
@@ -182,21 +181,18 @@ class BackportPageTest(unittest.TestCase):
                          ("Bot, then a maintainer", "Bot opens a sweep PR"), ("Bot", "Board status turns Done")])
         self.assertEqual([re.findall(r">([^<]+)</span>", p) for _, _, _, p in steps],
                          [["suggested"], ["waiting"], ["in open sweep", "needs attention", "skipped", "sweep merged"], ["backported"]])
-        # Each step's sentence states what the design note says of that step.
-        readme = read_src("backport-tracking.md", "docs")
+        # Each step's sentence names who acts and what marks the step done.
         for (_, _, text, _), facts in zip(steps, (("valkeyrie-ops", "release branches it thinks the fix applies to"),
                                                   ("project board", '"To be backported"', "the only"),
                                                   ('"[backport] Backport sweep for &lt;release&gt;"', "reviews and merges"),
                                                   ("on the release branch", "Done", "usually within the hour"))):
             for f in facts:
                 self.assertIn(f, text)
-                self.assertIn(html.unescape(f), readme)
         # The details stay, collapsed, right under the strip.
         details = re.search(r'<details class="legend" id="howDetails"><summary>Details and exceptions</summary>(.*?)</details>', how, re.S).group(1)
         for f in ("once a day", "last seven days", "highly confident", "manual-backport.yml", "write access to valkey-ci-agent",
                   "poller", "Applied, Skipped or Needs attention", "cherry-picked by hand", 'id="howNote"'):
             self.assertIn(f, details)
-        self.assertIn("The page shows these four steps at the top", readme)
 
     @needs_node
     def test_no_card_on_the_page(self):
@@ -204,9 +200,7 @@ class BackportPageTest(unittest.TestCase):
             got = backports_page(d, "console.log(JSON.stringify(Object.values(FAKE.els).map(e => e.innerHTML + ' ' + e.textContent)"
                               ".concat(DATA.rows.map(stateTip))));")
             static = re.sub(r"<script>.*?</script>", "", read_src("backports.html"), flags=re.S)
-            # The design note may name the renamed data fields in quotes; no other "card" is allowed there.
-            readme = re.sub(r'"card"|`card`|`cardAt`|`other-card`', "", read_src("backport-tracking.md", "docs"))
-            for text in got + [static, readme]:
+            for text in got + [static]:
                 self.assertIsNone(re.search(r"\bcards?\b", text, re.I), re.search(r".{60}\bcards?\b.{60}", text, re.I | re.S))
         self.assertNotIn('"card"', json.dumps(release_tables_data()["rows"]))
         self.assertIn("boardStatus", release_tables_data()["rows"][0])

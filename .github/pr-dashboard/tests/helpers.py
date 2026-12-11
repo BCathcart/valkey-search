@@ -108,7 +108,7 @@ def auto_comment(fp=None, mt=None, at="2026-11-01T01:00:00Z", author=None, assoc
     return {"author": author or bot("github-actions"), "authorAssociation": association, "body": body, "createdAt": at}
 
 
-def read_src(name, folder="pages"):
+def read_src(name, folder=g.PAGES_DIR):
     """A source file's text: name in folder, relative to .github/pr-dashboard (a page template or asset by default)."""
     with open(os.path.join(DASHBOARD_DIR, folder, name), encoding="utf-8") as f:
         return f.read()
@@ -129,8 +129,8 @@ def page_script(template, data, root="../"):
     """A rendered page's scripts in load order, with the shared script it loads put inline."""
     page = g.render(read_src(template), data)
     blocks = re.findall(r'<script(?: src="([^"]+)")?>(.*?)</script>', page, re.S)
-    # Every page: its DATA block, the shared script, its own code; the main page has its old-link redirect first.
-    want = ([""] if template == "main.html" else []) + ["", root + "assets/shared.js", ""]
+    # Every page: its DATA block, the shared script, its own code.
+    want = ["", root + "assets/shared.js", ""]
     assert [src for src, _ in blocks] == want, blocks
     return "\n".join(read_src(os.path.basename(src)) if src else body for src, body in blocks)
 
@@ -294,10 +294,6 @@ def say(who, at):
 
 
 D = lambda day, hh="00": f"2026-11-{day:02d}T{hh}:00:00Z"
-
-
-OLD_ROOT_IDS = ("ago", "cards", "count", "fChecks", "fDraft", "fStage", "foot", "idle", "idleNote", "people", "poolsNote",
-                "prs", "q", "stageNote", "stages", "stale", "sub")  # every id of the reviewers page when it was the site root
 
 
 HOSTILE = '"><img src=x onerror=alert(1)>'

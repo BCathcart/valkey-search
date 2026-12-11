@@ -1,8 +1,7 @@
 # Review Tracking
 
-This note describes how Review Tracking (`reviewers/`) works today and why. It is a description of the
-current code, not a requirement on future changes. Rules shared with other pages (bots, durations) are
-in the [overview](overview.md#shared-rules).
+This note describes how Review Tracking (`reviewers/`) works today and why. Rules shared with other
+pages (bots, durations) are in the [overview](overview.md#shared-rules).
 
 ## Purpose
 
@@ -35,14 +34,15 @@ shows a note. Any other read failure fails the run.
   the author and bots.
 - **Auto or manual** (`auto_assignments()`): auto if a comment has a line starting
   `**First Pass Reviewer: @x**` or `**Maintainer Reviewer: @x**` (`FP_RE`, `MT_RE`), otherwise manual.
-  The comment counts only when its author is a bot or has association OWNER, MEMBER or COLLABORATOR
-  (`TRUSTED_ASSOCIATIONS`), so an outside commenter cannot change the assignment.
+  The comment counts only when its author is a GraphQL `Bot` (an app account, not any login that
+  `is_bot()` matches) or has association OWNER, MEMBER or COLLABORATOR (`TRUSTED_ASSOCIATIONS`;
+  `trusted()`), so an outside commenter cannot change the assignment.
 - **Pool** (`reviewer_pool()`): first-pass or maintainer from a counted auto-assign comment, otherwise
   from the pools file; anyone else is "Not in a pool" (`other` in `data.json`).
 - **Status**: the person's latest review that is not a comment (approved, changes requested,
   dismissed), else their latest comment review, else pending. An approval followed by a comment stays
   Approved. A dismissed review keeps its original time, so a later approval outranks it.
-- **Awaiting**: on the person's queue and not Approved. **Requested now**: awaiting and listed by GitHub
+- **Awaiting**: on the person's queue and not Approved (current or stale). **Requested now**: awaiting and listed by GitHub
   as requested.
 - **Wait**: for requested-now rows, the time since the person's latest review-request event, else since
   their auto-assign comment, else unknown. Oldest and median wait use non-draft rows with a known date.
@@ -116,7 +116,7 @@ first review, or on a dismissed review.
 
 Reviewer rows also carry fields the page does not show: `move` and `moveWhy` (whose move it is, from
 `whose_move()`), the activity fields from `activity_since_review()`, and `lastHuman` (who and what set
-Idle). They are there for reminders built on the same data.
+Idle). No page uses them; they are in `data.json` for tools that read it.
 
 ## Known limits
 

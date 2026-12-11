@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timezone
 
 from helpers import (  # noqa: E402  (helpers puts the generators on sys.path)
-    D, FP, GEN_ISO, HOSTILE, MT, NEARBY, NOW, OLD_ROOT_IDS, assert_page_says, author_data, author_nodes, fixture_data, layout,
+    D, FP, GEN_ISO, HOSTILE, MT, NEARBY, NOW, assert_page_says, author_data, author_nodes, fixture_data, layout,
     main_panels, needs_node, node, read_src, review, reviewers_page, reviewers_src, run_page, say, site_data, user,
 )
 import generate as g  # noqa: E402
@@ -446,24 +446,6 @@ class HomeTest(unittest.TestCase):
         self.assertIn("Waiting on author", heads)
         for name, what in (("Review Tracking", "For reviewers: "), ("Backport Tracking", "For backporters: "), ("Author View", "For authors: ")):
             self.assertIn(what, panels[name][1], name)
-
-    @needs_node
-    def test_old_root_fragments_go_to_the_reviewers_page(self):
-        src = read_src("main.html")
-        listed = json.loads(re.search(r"const OLD_REVIEWER_IDS = (\[.*?\]);", src).group(1))
-        main_ids = set(re.findall(r'id="(\w+)"', src)) | {"ago"}  # "ago" is written into #sub by freshLine
-        self.assertEqual(listed, sorted(set(OLD_ROOT_IDS) - main_ids, key=str.lower))
-        data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
-        for proto, frag, want in (("https:", "#prs", "reviewers/#prs"), ("file:", "#people", "reviewers/index.html#people"),
-                                  ("https:", "#fStage", "reviewers/#fStage"),
-                                  # Home has no headline cards any more, so #cards goes on to Review Tracking's.
-                                  ("https:", "#cards", "reviewers/#cards"),
-                                  ("https:", "#ago", None), ("https:", "", None), ("https:", "#prs2", None),
-                                  ("https:", "#PRS", None), ("https:", '#prs"><script>', None)):
-            pre = (f'globalThis.location = {{protocol: "{proto}", hash: {json.dumps(frag)}, '
-                   f'replace(u) {{ globalThis.WENT = u; }}}};\n')
-            got = run_page("main.html", data, "console.log(JSON.stringify(globalThis.WENT ?? null));", root="./", pre=pre)
-            self.assertEqual(got, want, frag)
 
 
 if __name__ == "__main__":

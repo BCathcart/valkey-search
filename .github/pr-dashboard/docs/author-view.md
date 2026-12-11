@@ -1,7 +1,6 @@
 # Author View
 
-This note describes how Author View (`authors/`) works today and why. It is a description of the
-current code, not a requirement on future changes.
+This note describes how Author View (`authors/`) works today and why.
 
 ## Purpose
 

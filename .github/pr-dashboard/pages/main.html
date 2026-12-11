@@ -6,14 +6,6 @@
 <meta name="color-scheme" content="light dark">
 <title>valkey-search PR dashboards</title>
 <link rel="stylesheet" href="./assets/shared.css">
-<script>
-// Old links: /valkey-search/ used to be the reviewers page (now Review Tracking). A fragment naming one of its
-// element ids that this page does not have goes to Review Tracking with the same fragment. Exact match against
-// this fixed list only.
-const OLD_REVIEWER_IDS = ["cards", "count", "fChecks", "fDraft", "fStage", "idle", "idleNote", "people", "poolsNote", "prs", "q", "stageNote", "stages"];
-if (OLD_REVIEWER_IDS.includes((globalThis.location?.hash || "").slice(1)))
-  location.replace("reviewers/" + (location.protocol === "file:" ? "index.html" : "") + location.hash);
-</script>
 </head>
 <body>
 <nav class="site" id="nav" aria-label="Dashboards"></nav>

@@ -1,8 +1,7 @@
 # Backport Tracking
 
-This note describes how Backport Tracking (`backports/`) works today and why. It is a description of
-the current code, not a requirement on future changes. Rules shared with other pages are in the
-[overview](overview.md#shared-rules).
+This note describes how Backport Tracking (`backports/`) works today and why. Rules shared with other
+pages are in the [overview](overview.md#shared-rules).
 
 ## Purpose
 
@@ -112,7 +111,8 @@ failure fails the run.
 | `rows` | one per tracked pair, with `state`, `boardStatus` and the sweep that lists it |
 | `sweepFixes`, `openSweeps`, `recent`, `sweeps`, `reverts` | the other tables |
 
-`backports.py --raw <file>` also writes every API answer the page was built from.
+`backports.py --raw <file>` also writes the answers `fetch_raw()` read (the searches, the boards and the comments).
+The source PRs, open sweep PRs and pools file that `build()` reads afterwards are not in it.
 
 ## Known limits
 
