@@ -154,10 +154,10 @@ const matchesTurnTag = (p, turn, tag) => (!turn || p.stage === turn)
   && (!tag || (tag === "none" ? !p.approvals.length : p.approvals.includes(tag)));
 const stat = (label, v, cls) => `<div class="stat ${cls || ""}"><b>${v}</b><span class="lbl">${label}</span></div>`;
 const NUM_HEAD = new Set(["PR", "Age", "Idle"]);
-// extra: said after the data.json link.
-const prFooter = (extra = "") => `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
+// doc: this page's design note in docs/; extra: said after the data.json link.
+const prFooter = (doc, extra = "") => `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
   ${SUMMARY.truncated ? `PRs with more data than one query reads are marked "partial data" (${SUMMARY.truncated} now). ` : ""}
-  Definitions: <code>.github/pr-dashboard/docs/</code>. Raw data: <a href="${ROOT}data.json">data.json</a>${extra}.`;
+  Definitions: <code>.github/pr-dashboard/docs/${doc}</code>. Raw data: <a href="${ROOT}data.json">data.json</a>${extra}.`;
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a
 // button; st: {key, dir}. The first click on a column sorts numbers largest first and text A to Z; the next

@@ -67,7 +67,7 @@ $("bpNote").textContent = !BS ? "The backports data of this run could not be rea
   : `${BS.anyBoardRead ? "Not backported yet" : "Tracked"} is the number of rows in the per-release tables of Backport Tracking added up, from its data generated ${BP.generatedAt}`
     + (BP.boardError ? ` (boards not read: ${BP.boardError}).` : bpNumber[3] ? `; ${bpNumber[3]}.`
       : BS.anyBoardRead ? "." : "; no board was used: see the note on Backport Tracking.");
-$("foot").innerHTML = `Definitions: <code>.github/pr-dashboard/docs/</code>. Raw data: <a href="${ROOT}data.json">data.json</a>.`;
+$("foot").innerHTML = `Definitions: <code>.github/pr-dashboard/docs/overview.md</code>. Raw data: <a href="${ROOT}data.json">data.json</a>.`;
 </script>
 </body>
 </html>

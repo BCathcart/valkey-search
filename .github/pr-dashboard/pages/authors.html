@@ -112,7 +112,7 @@ function drawAuthors() {
 sortable(aHeads, aSort, drawAuthors);
 ["q", "fStage", "fTag"].forEach(id => $(id).addEventListener("input", drawAuthors));
 drawAuthors();
-$("foot").innerHTML = prFooter(" (per-author numbers under <code>authors</code>)");
+$("foot").innerHTML = prFooter("author-view.md", " (per-author numbers under <code>authors</code>)");
 </script>
 </body>
 </html>

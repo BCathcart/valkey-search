@@ -200,7 +200,7 @@ function render() {
 sortable(heads, sortState, render);
 ["q", "fStage", "fTag", "fChecks", "fDraft"].forEach(id => $(id).addEventListener("input", render));
 render();
-$("foot").innerHTML = prFooter();
+$("foot").innerHTML = prFooter("review-tracking.md");
 </script>
 </body>
 </html>

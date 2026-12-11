@@ -48,17 +48,19 @@ Environment:
 
 ## Deployment
 
-The workflow runs at minutes 7, 27 and 47 of every hour and on manual dispatch. It runs the tests,
-then `backports.py`, then `generate.py`, all into `_site`, and deploys `_site` with
-`actions/upload-pages-artifact` and `actions/deploy-pages`. A failed run deploys nothing, so the last
+The workflow runs at minutes 7, 27 and 47 of every hour and on manual dispatch. It runs the tests;
+then `backports.py` and `generate.py` write `_site`, in that order, and the workflow deploys `_site`
+with `actions/upload-pages-artifact` and `actions/deploy-pages`. A failed run deploys nothing, so the last
 good site stays up.
 
 One-time setup by a repository admin:
 
 1. Set **Settings > Pages > Build and deployment > Source** to **GitHub Actions**.
 2. Optionally, add the repository secret `PROJECT_READER` with a token that can read the valkey-io
-   organisation's project boards, such as a GitHub App installation token with
-   "Organization projects: read". The workflow's own `GITHUB_TOKEN` cannot read organisation projects.
+   organisation's project boards, such as a classic personal access token with the `read:project`
+   scope. The workflow's own `GITHUB_TOKEN` cannot read organisation projects. The workflow passes the
+   secret on as it is, so a GitHub App is not enough by itself: its installation tokens expire after
+   an hour, and the workflow has no step that mints one per run.
    Without the secret, Backport Tracking still publishes, says at the top that the boards were not
    read, and shows only what the bot's comments and the sweep PRs say.
 3. Run the workflow once from **Actions > PR Review Dashboard > Run workflow**.

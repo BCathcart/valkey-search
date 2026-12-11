@@ -49,7 +49,8 @@ jobs:
       # main page, so one run gives one consistent site. A missing or empty PROJECT_READER secret gives the
       # documented page without the boards; any other failure fails the run and the last good site stays up.
       # PROJECT_READER is this fork's secret (a token that can read the valkey-io release project boards).
-      # Upstream needs its own secret: an organisation GitHub App token with "Organization projects: read".
+      # Upstream needs its own secret. A personal access token with read:project works as it is; a GitHub App
+      # needs a step here that mints an installation token on every run, because those expire after an hour.
       - name: Generate backports page
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
