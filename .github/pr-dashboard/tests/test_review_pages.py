@@ -435,6 +435,31 @@ class HomeTest(unittest.TestCase):
         # Every panel is a link that keyboard users see focused.
         self.assertIn("a.dpanel:focus-visible", read_src("shared.css"))
 
+    def test_main_page_leads_with_the_project(self):
+        src = read_src("main.html")
+        self.assertIn("<title>Valkey Search</title>", src)
+        self.assertEqual(re.findall(r"<h1\b[^>]*>([^<]*)</h1>", src), ["Valkey Search"])
+        # The project first, then the Dev portal with the dashboards: its heading is the page's only h2.
+        self.assertEqual(re.findall(r"<h2\b[^>]*>([^<]*)</h2>", src), ["Dev portal"])
+        # The documentation link: this exact URL, once, the href of the page's main action, above the Dev portal section.
+        self.assertEqual(src.count("https://valkey.io/topics/search/"), 1)
+        cta = re.search(r"<a\b(?=[^>]*\bclass=\"cta\")[^>]*\bhref=\"https://valkey\.io/topics/search/\"", src)
+        self.assertIsNotNone(cta)
+        start = src.index('<section class="dashsec"')
+        self.assertLess(cta.start(), start)
+        # The freshness line and the out-of-date warning are about the dashboards' data: inside their section.
+        sec = src[start:src.index("</section>", start)]
+        for el in ('id="sub"', 'id="stale"', 'id="panels"'):
+            self.assertIn(el, sec)
+        self.assertIn("a.cta:focus-visible", read_src("shared.css"))
+
+    @needs_node
+    def test_main_page_source_link(self):
+        # The source link's words are in the HTML; the script sets only its href, from the data's repository.
+        data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
+        got = run_page("main.html", data, "console.log(JSON.stringify({href: FAKE.els.src.href}));", root="./")
+        self.assertEqual(got["href"], f"https://github.com/{data['repo']}")
+
     @needs_node
     def test_main_page_panel_words(self):
         data = {k: site_data()[k] for k in g.SITE_PAGES[0][2]}
