@@ -75,8 +75,15 @@ and boards that cannot be read ([Backport Tracking](backport-tracking.md#project
 
 ## Home
 
-Home (`pages/main.html`) shows no number of its own. It has one panel per dashboard, in the
-navigation's order, each with a link and that dashboard's headline numbers:
+Home (`pages/main.html`) starts with a short pointer to Valkey Search: its name, one line on what it
+is, a link to its documentation on valkey.io and to the source on GitHub, and one summary paragraph.
+Its words are plain HTML at the top of `main.html`, taken from the repository description,
+`README.md` and the documentation page; the script sets only the source link's address. The Dev
+portal sentence is the one exception: it is in the `freshLine(...)` call in `main.html`'s script.
+
+Underneath, the Dev portal section holds the freshness line, the out-of-date warning and one panel per
+dashboard. Home shows no number of its own. The panels are in the navigation's order, each with a link
+and that dashboard's headline numbers:
 
 - Review Tracking: open PRs, needs first review, waiting on reviewer, median age, picked by key
   from the same headline cards (`summary`).

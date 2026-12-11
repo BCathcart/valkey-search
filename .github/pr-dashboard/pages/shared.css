@@ -37,17 +37,33 @@ nav.site a[aria-current=page] { color: var(--fg); font-weight: 600; box-shadow: 
 .links a:focus-visible { outline: 2px solid var(--link); }
 .links b { display: block; font-size: 16px; color: var(--link); margin-bottom: 4px; }
 .links span { color: var(--muted); }
-/* Home: one panel per dashboard, the whole panel a link, all three the same size (three in a row on wide screens). */
-.dash { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); grid-auto-rows: 1fr; gap: 16px; margin: 20px 0 0; }
-.dpanel { display: flex; flex-direction: column; gap: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-          padding: 20px 22px; color: var(--fg); text-decoration: none; min-width: 0; }
+/* Home, top: what Valkey Search is, plain on the page background, the documentation link as the page's main action.
+   The button's text is the page background on the link colour: 4.5:1 or more in both schemes. */
+.intro { margin: 56px 0 0; }
+.eyebrow { margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
+.intro h1 { font-size: 36px; line-height: 1.1; margin: 0 0 12px; letter-spacing: -.01em; }
+.lede { font-size: 20px; margin: 0 0 28px; max-width: 640px; }
+.intro .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin: 0; }
+a.cta { display: inline-block; background: var(--link); color: var(--bg); font-weight: 600; font-size: 15px;
+        padding: 10px 20px; border-radius: 8px; text-decoration: none; }
+a.cta:hover { text-decoration: underline; }
+a.srclink { font-weight: 600; }
+a.cta:focus-visible, a.srclink:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+.intro .summary { color: var(--muted); font-size: 15px; max-width: 760px; margin: 28px 0 0; }
+/* Home, underneath: the Dev portal, for contributors. One panel per dashboard, the whole panel a link, all three the
+   same size (three in a row on wide screens), lighter than the top. */
+.dashsec { margin-top: 56px; }
+.dashsec h2 { margin-top: 0; }
+.dash { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); grid-auto-rows: 1fr; gap: 12px; margin: 12px 0 0; }
+.dpanel { display: flex; flex-direction: column; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+          padding: 14px 16px; color: var(--fg); text-decoration: none; min-width: 0; }
 a.dpanel:hover { border-color: var(--link); text-decoration: none; }
 a.dpanel:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-.dname { font-size: 20px; font-weight: 600; color: var(--link); }
-.dwhat { color: var(--muted); }
-.nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 14px 20px; margin-top: 12px; }
+.dname { font-size: 15px; font-weight: 600; color: var(--link); }
+.dwhat { color: var(--muted); font-size: 13px; }
+.nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px 16px; margin-top: 8px; }
 .hn { display: flex; flex-direction: column; min-width: 0; }
-.hn b { font-size: 30px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.hn b { font-size: 20px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .hn span { color: var(--muted); font-size: 12px; max-width: 150px; }
 .dmissing { color: var(--muted); margin-top: 12px; }
 .dnote { color: var(--muted); font-size: 12px; margin-top: auto; padding-top: 14px; }  /* Backport Tracking's note, at its foot */
@@ -139,6 +155,9 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
 }
 @media (max-width: 760px) {
   body { padding: 12px; }
+  .intro { margin-top: 32px; }
+  .intro h1 { font-size: 32px; }
+  .lede { font-size: 17px; margin-bottom: 22px; }
   .people-head { display: none; }
   details.person > summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   details.person > summary .who { grid-column: 1 / -1; }

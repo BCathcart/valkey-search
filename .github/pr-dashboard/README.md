@@ -1,15 +1,19 @@
 # PR dashboard
 
-A static GitHub Pages site about the open pull requests of
-[valkey-io/valkey-search](https://github.com/valkey-io/valkey-search). A scheduled workflow reads
-GitHub's data, writes HTML pages plus `data.json`, and deploys them. The site has four pages:
+Three dashboards about the pull requests of
+[valkey-io/valkey-search](https://github.com/valkey-io/valkey-search), published as one static
+GitHub Pages site. A scheduled workflow reads GitHub's data, writes HTML pages plus `data.json`, and
+deploys them.
 
-- **Home**: one panel per dashboard with its headline numbers.
 - **Review Tracking**: every open PR with its age, author, reviewers, checks and whose turn it is,
   plus each reviewer's queue and top-level statistics.
 - **Backport Tracking**: per release branch, which merged PRs are suggested or marked for backport
   and how far each has got.
 - **Author View**: each author's open PRs and how their reviews are going.
+
+A **Home** page says in a few lines what Valkey Search is, with a link to its documentation on
+valkey.io; under it, a Dev portal section links the three dashboards with each one's headline
+numbers.
 
 ## Folders
 

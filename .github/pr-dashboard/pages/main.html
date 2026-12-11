@@ -4,16 +4,31 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>valkey-search PR dashboards</title>
+<title>Valkey Search</title>
 <link rel="stylesheet" href="./assets/shared.css">
 </head>
 <body>
 <nav class="site" id="nav" aria-label="Dashboards"></nav>
-<h1>valkey-search PR dashboards</h1>
+<!-- The page's words: edit them here. Every statement comes from the project's own text (repository description,
+     README.md, the "Valkey Search - Overview" documentation page linked below); keep it that way. First the project, then the dashboards.
+     The script sets only the source link's href. The Dev portal sentence lives in the freshLine(...) call in the script below. -->
+<header class="intro">
+<p class="eyebrow">A Valkey module</p>
+<h1>Valkey Search</h1>
+<p class="lede">High-performance search for Valkey.</p>
+<p class="actions"><a class="cta" href="https://valkey.io/topics/search/">Read the documentation</a>
+<a class="srclink" id="src">Source code on GitHub</a></p>
+<p class="summary">Valkey Search lets you create indexes on data stored in Valkey and query it with complex filters.
+Indexes update automatically when the keys they cover change. It supports vector search (ANN with HNSW, exact KNN),
+Numeric, Tag and Text indexes, hybrid queries, Valkey Hash and Valkey-JSON data, and standalone or cluster mode.</p>
+</header>
+
+<section class="dashsec" aria-labelledby="dashHead">
+<h2 id="dashHead">Dev portal</h2>
 <p class="sub" id="sub"></p>
 <p class="stale" id="stale" role="alert" hidden></p>
-
 <div class="dash" id="panels"></div>
+</section>
 
 <footer id="foot"></footer>
 
@@ -24,7 +39,8 @@ const ROOT = "./";
 <script src="./assets/shared.js"></script>
 <script>
 siteNav("Home");
-freshLine(`Dashboards of the open pull requests and the backports of <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a>.`);
+$("src").href = `https://github.com/${DATA.repo}`;
+freshLine(`For contributors and maintainers: where the open pull requests and the backports of <a href="https://github.com/${esc(DATA.repo)}/pulls">${esc(DATA.repo)}</a> stand.`);
 // The backports page's own numbers (backports/data.json of the same run), or null when that page's data was missing.
 const BP = DATA.backports, BS = BP && BP.overview;
 // The backports number: the rows of Backport Tracking's per-release tables added up. With every board read it is
