@@ -42,7 +42,8 @@ shows a note. Any other read failure fails the run.
 - **Status**: the person's latest review that is not a comment (approved, changes requested,
   dismissed), else their latest comment review, else pending. An approval followed by a comment stays
   Approved. A dismissed review keeps its original time, so a later approval outranks it.
-- **Awaiting**: on the person's queue and not Approved (current or stale). **Requested now**: awaiting and listed by GitHub
+- **Awaiting**: on the person's queue and not Approved. A stale approval still counts as Approved here.
+  **Requested now**: awaiting and listed by GitHub
   as requested.
 - **Wait**: for requested-now rows, the time since the person's latest review-request event, else since
   their auto-assign comment, else unknown. Oldest and median wait use non-draft rows with a known date.
