@@ -11,7 +11,7 @@ const since = ts => { const t = ts ? Date.parse(ts) : NaN; return Number.isNaN(t
 const dur = s => { if (s == null || Number.isNaN(s)) return "-"; const h = s / 3600; return h < 1 ? "<1h" : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(h / 24)}d`; };
 // The Status column: one turn pill (who acts next, data.json "stage"), then one tag per current approval.
 // STAGE_ORDER is the rule order, taken from generate.STAGES through the page data (stageLabels), so it is defined
-// once; the first rule that applies gives the turn (README.md, "Status"). Every page's data carries stageLabels.
+// once; the first rule that applies gives the turn (docs/review-tracking.md, "Status: turn and approval tags"). Every page's data carries stageLabels.
 // STAGE_CLASS and STAGE_TIP have one entry per turn (a test checks the keys against generate.STAGES).
 const STAGE_ORDER = Object.keys(DATA.stageLabels);
 const STAGE_CLASS = {draft: "mute", author: "warn", first: "bad", merge: "ok", reviewer: "info"};
@@ -157,7 +157,7 @@ const NUM_HEAD = new Set(["PR", "Age", "Idle"]);
 // extra: said after the data.json link.
 const prFooter = (extra = "") => `Age = time since the PR was opened. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.
   ${SUMMARY.truncated ? `PRs with more data than one query reads are marked "partial data" (${SUMMARY.truncated} now). ` : ""}
-  Definitions: <code>.github/pr-dashboard/README.md</code> next to the generator. Raw data: <a href="${ROOT}data.json">data.json</a>${extra}.`;
+  Definitions: <code>.github/pr-dashboard/docs/</code>. Raw data: <a href="${ROOT}data.json">data.json</a>${extra}.`;
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a
 // button; st: {key, dir}. The first click on a column sorts numbers largest first and text A to Z; the next

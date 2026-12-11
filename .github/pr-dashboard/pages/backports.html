@@ -353,7 +353,7 @@ $("howNote").innerHTML = `This page reads the bot's comments (step 1), the board
 
 $("foot").innerHTML = `Sources: the bot's eligibility comments (valkeyrie-ops) on ${DATA.eligibilityPRs} PRs: ${DATA.eligibilityWindowPRs} merged since ${esc(DATA.windowFrom || "?")} and ${DATA.eligibilityExtraPRs} older ones a board or a sweep tracks; sweep PRs opened by valkeyrie-ops from <code>agent/backport/sweep/&lt;release&gt;</code> and the tables in their bodies;
   merged "Revert" PRs of a sweep; ${DATA.boardError ? "not the project boards (not read by this run)" : "the release project boards in the valkey-io organisation"}.
-  ${DATA.apiCalls != null ? `${DATA.apiCalls} API calls. ` : ""}Definitions: <code>.github/pr-dashboard/README-backports.md</code>. Raw data: <a href="data.json">data.json</a>.`;
+  ${DATA.apiCalls != null ? `${DATA.apiCalls} API calls. ` : ""}Definitions: <code>.github/pr-dashboard/docs/backport-tracking.md</code>. Raw data: <a href="data.json">data.json</a>.`;
 </script>
 </body>
 </html>
