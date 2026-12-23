@@ -107,7 +107,7 @@ console.log(JSON.stringify(out));"""
 
 
 class ReviewerQueueTest(unittest.TestCase):
-    """The reviewer queues: each reviewer's own review pill, the star, the other reviewers."""
+    """The reviewer queues: each reviewer's own review pill, the star, the other reviewers, and their sort."""
 
     AP = "2026-11-20T00:00:00Z"
 
@@ -225,6 +225,67 @@ console.log(JSON.stringify([theirReviewCell(rows[1]), theirReviewCell(rows[2]), 
         self.assertIn("&quot;&gt;&lt;img src=x", got[0])  # the login is in the tag tooltip, escaped
         self.assertIn("after this review", got[1])
 
+    @needs_node
+    def test_reviewer_queue_sort(self):
+        # fp1's queue: #1 approved, #2 commented and not requested, #3, #4 and #6 requested 2, 25 and 2.02 days ago
+        # (#3 and #6 both round to 2.0 days), #5 and #7 requested with no date. Ages 40, 5, 20, 30, 1, 10 and 15 days.
+        # Authors: carol, Bob, alice, then dave. mt1 is also requested on #3 and #4.
+        ago = lambda d: datetime.fromtimestamp(NOW.timestamp() - d * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        req = lambda d, *more: dict(requested=[user("fp1"), *more], events=[(user("fp1"), ago(d))] if d else [])
+        kws = {1: dict(reviews=[review(user("fp1"), "APPROVED", ago(0.5))]),
+               2: dict(reviews=[review(user("fp1"), "COMMENTED", ago(0.5))]),
+               3: req(2, user("mt1")), 4: req(25, user("mt1")), 5: req(None), 6: req(2.02), 7: req(None)}
+        age = {1: 40, 2: 5, 3: 20, 4: 30, 5: 1, 6: 10, 7: 15}
+        author = {1: "carol", 2: "Bob", 3: "alice"}
+        prs = [g.shape(node(number=n, author=author.get(n, "dave"), created=ago(age[n]), committed=ago(age[n]), **kw), FP, MT, NOW)
+               for n, kw in kws.items()]
+        data = {"repo": "o/r", "poolsMissing": False, "generatedAt": "x", "generatedAtIso": GEN_ISO, "stageLabels": g.STAGES,
+                "summary": g.summarize(prs, NOW), "people": g.people(prs, sorted(FP), sorted(MT)), "prs": prs}
+        # The page's default decides what shows, whatever order data.json has.
+        for u in data["people"]:
+            u["prs"].reverse()
+        body = r"""
+// The stand-in gets the header cells personHtml() draws, so the clicks go to the page's own headings.
+const wire = u => {
+  const table = personHtml(u).split("<thead>")[1];
+  const box = FAKE.box([...table.matchAll(/<th( class="num")?[^>]* data-k="(\w+)"><button type="button">([^<]+)<\/button>/g)]
+    .map(m => [m[1], m[2], m[3]]));
+  sortQueue(box, u);
+  // The fake tbody stays empty until the first click, so until then the rows are the ones personHtml() drew.
+  box.nums = () => [...(box.tbody.innerHTML || table).matchAll(/>#(\d+)</g)].map(m => +m[1]);
+  box.sorted = () => box.heads.filter(h => h["aria-sort"]).map(h => [h.label, h["aria-sort"]]);
+  return box;
+};
+const u = DATA.people[0], mt1 = DATA.people.find(x => x.login === "mt1"), box = wire(u), other = wire(mt1);
+const nums = box.nums, sorted = box.sorted;
+const out = {login: u.login, initial: nums(), mark: sorted()};
+box.click("PR"); out.pr = nums(); out.prMark = sorted();
+box.click("PR"); out.prBack = nums();
+box.click("Age"); out.age = nums(); out.ageMark = sorted();
+box.click("Age"); out.ageFlip = nums(); out.ageFlipMark = sorted();
+box.click("fp1's review"); out.review = nums(); out.reviewMark = sorted();
+box.click("fp1's review"); out.reviewFlip = nums();
+box.click("Author"); out.author = nums(); out.authorMark = sorted();
+out.other = [other.nums(), other.sorted(), {...mt1.sort}];
+other.click("PR"); out.otherClicked = [other.nums(), other.sorted(), nums(), sorted(), {...u.sort}];
+console.log(JSON.stringify(out));"""
+        got = run_page("reviewers.html", data, body)
+        self.assertEqual((got["login"], got["initial"], got["mark"]), ("fp1", [1, 2, 3, 4, 5, 6, 7], [["PR", "ascending"]]))
+        # PR is the active sort, so the first click on it flips it.
+        self.assertEqual((got["pr"], got["prMark"], got["prBack"]),
+                         ([7, 6, 5, 4, 3, 2, 1], [["PR", "descending"]], [1, 2, 3, 4, 5, 6, 7]))
+        self.assertEqual((got["age"], got["ageMark"]), ([1, 4, 3, 7, 6, 2, 5], [["Age", "descending"]]))  # oldest first
+        self.assertEqual((got["ageFlip"], got["ageFlipMark"]), ([5, 2, 6, 7, 3, 4, 1], [["Age", "ascending"]]))
+        # What waits on fp1: requested by exact wait (#6 at 2.02 days above #3 at 2.0), then the two with no date
+        # (by PR number), then not requested, then reviewed.
+        self.assertEqual((got["review"], got["reviewMark"]), ([4, 6, 3, 5, 7, 2, 1], [["fp1's review", "ascending"]]))
+        self.assertEqual(got["reviewFlip"], [1, 2, 5, 7, 3, 6, 4])  # the no-date tie still goes by PR number
+        self.assertEqual((got["author"], got["authorMark"]), ([3, 2, 1, 4, 5, 6, 7], [["Author", "ascending"]]))  # A to Z
+        # Each list keeps its own sort: clicks on one leave the other as it was.
+        self.assertEqual(got["other"], [[3, 4], [["PR", "ascending"]], {"key": "number", "dir": 1}])
+        self.assertEqual(got["otherClicked"], [[4, 3], [["PR", "descending"]], [3, 2, 1, 4, 5, 6, 7], [["Author", "ascending"]],
+                                               {"key": "author", "dir": 1}])
+
 
 class StatusColumnTest(unittest.TestCase):
     """The Status column, its filters and sort, the turn cards, and the page labels."""
@@ -259,7 +320,7 @@ class StatusColumnTest(unittest.TestCase):
                       "&lt;login&gt;'s review", "<dt>Durations</dt>", "<dt>Other reviewers</dt>",
                       '<dt>Durations</dt><dd><p>Every age, idle time, wait and "N ago" on the page is measured from the event to the time the page was generated, shown in the "Generated" line.</p><p>Under a day it is rounded down to whole hours, such as "4h", or "&lt;1h" under an hour. From one day on it is rounded down to whole days, such as "1d" or "120d".</p></dd>',
                       # Ends at </p>: the owner removed the hover note and wants nothing in its place (the legend explains each hover).
-                      "plus their own review and the other reviewers.</p>",
+                      "plus their own review and the other reviewers. Click a column heading in their list to sort it.</p>",
                       "Oldest and median are taken over awaiting PRs that are requested now, are not drafts and have a known date.",
                       "GitHub reports the head commit's check rollup as successful", "CI needs action",
                       "<h3>PRs by whose turn</h3>", "Each open PR has exactly one status", "<dt>Status</dt>",

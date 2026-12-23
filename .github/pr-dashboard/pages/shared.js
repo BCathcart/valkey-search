@@ -172,11 +172,11 @@ const prFooter = (doc, extra = "") => `Age = time since the PR was opened. Idle 
 
 // Sortable lists. heads: header cells with data-k (the row field to sort on), class "num" for numbers, and a
 // button; st: {key, dir}. The first click on a column sorts numbers largest first and text A to Z; the next
-// click on it flips the order. Ties keep the order tie() gives.
-const byKey = (st, tie) => (a, b) => {
-  const x = a[st.key], y = b[st.key];
-  return (typeof x === "string" ? x.localeCompare(y, undefined, {sensitivity: "base"}) : x - y) * st.dir || tie(a, b);
-};
+// click on it flips the order. Ties keep the order tie() gives. A field can be a list, compared item by item, so a
+// column can sort on several things at once and still flip as a whole.
+const sortCmp = (x, y) => Array.isArray(x) ? x.reduce((c, v, i) => c || sortCmp(v, y[i]), 0)
+  : typeof x === "string" ? x.localeCompare(y, undefined, {sensitivity: "base"}) : x - y;
+const byKey = (st, tie) => (a, b) => sortCmp(a[st.key], b[st.key]) * st.dir || tie(a, b);
 function sortable(heads, st, draw) {
   for (const th of heads) {
     th.querySelector("button").addEventListener("click", () => {
