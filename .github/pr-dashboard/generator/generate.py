@@ -745,7 +745,8 @@ PERSON_ROW_FIELDS = (
 
 def people(prs, fp_pool, mt_pool):
     """data.json "people": one queue per reviewer (every PR where they are a reviewer row), first-pass pool first,
-    then the maintainer pool (each in the pools file's order), then everyone else by login.
+    then the maintainer pool (each in the pools file's order), then everyone else by login. Each queue lists its PRs
+    by PR number, lowest first, so a PR keeps its place as reviews and waits change.
 
     fp_pool, mt_pool: the pools file's lists (empty when it was not read).
     """
@@ -767,11 +768,6 @@ def people(prs, fp_pool, mt_pool):
         waits = [rows[n]["waitDays"] for n in timed if rows[n]["waitDays"] is not None]
         exact_waits = [rows[n]["waitSeconds"] for n in timed if rows[n]["waitSeconds"] is not None]
 
-        def order_key(item):
-            n, r = item
-            # Awaiting first, longest wait first, then not-re-requested, then reviewed.
-            return (r["reviewed"], not r["requestedNow"], -(r["waitDays"] or 0), n)
-
         out.append({
             "login": login,
             "pool": "first-pass" if login in fp_pool else "maintainer" if login in mt_pool else "other",
@@ -786,7 +782,7 @@ def people(prs, fp_pool, mt_pool):
             "auto": sum(1 for r in rows.values() if r["via"] == "auto"),
             "manual": sum(1 for r in rows.values() if r["via"] == "manual"),
             "unhealthy": sum(1 for n in awaiting if by_num[n]["checks"] == "fail" or by_num[n]["conflict"]),
-            "prs": [{"number": n, **{k: r[k] for k in PERSON_ROW_FIELDS}} for n, r in sorted(rows.items(), key=order_key)],
+            "prs": [{"number": n, **{k: r[k] for k in PERSON_ROW_FIELDS}} for n, r in sorted(rows.items())],
         })
     return out
 

@@ -95,7 +95,20 @@ class PeopleTest(unittest.TestCase):
         u = g.people(prs, sorted(FP), sorted(MT))[0]
         self.assertEqual((u["total"], u["awaiting"], u["requestedNow"]), (3, 2, 1))
         self.assertEqual((u["oldestWait"], u["medianWait"]), (10.0, 10.0))
-        self.assertEqual([r["number"] for r in u["prs"]], [1, 2, 3])  # requested, not re-requested, reviewed
+        self.assertEqual([r["number"] for r in u["prs"]], [1, 2, 3])
+
+    def test_queue_in_pr_number_order(self):
+        # Shaped out of number order, and reviewed, not requested and short waits on the low numbers, so an order by
+        # review state or wait would differ.
+        n1 = node(number=1, reviews=[review(user("fp1"), "APPROVED", "2026-12-01T00:00:00Z")])
+        n2 = node(number=2, reviews=[review(user("fp1"), "COMMENTED", "2026-12-01T00:00:00Z")])
+        n3 = node(number=3, requested=[user("fp1")], events=[(user("fp1"), "2026-12-05T00:00:00Z")])
+        n4 = node(number=4, requested=[user("fp1")], events=[(user("fp1"), "2026-11-01T00:00:00Z")])
+        prs = [g.shape(n, FP, MT, NOW) for n in (n4, n2, n3, n1)]
+        u = g.people(prs, sorted(FP), sorted(MT))[0]
+        self.assertEqual([(r["number"], r["reviewed"], r["requestedNow"]) for r in u["prs"]],
+                         [(1, True, False), (2, False, False), (3, False, True), (4, False, True)])
+        self.assertGreater(u["prs"][3]["waitDays"], u["prs"][2]["waitDays"])
 
     def test_drafts_left_out_of_waits(self):
         n1 = node(number=1, requested=[user("fp1")], events=[(user("fp1"), "2026-11-30T00:00:00Z")])
