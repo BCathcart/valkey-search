@@ -162,7 +162,7 @@ def layout(items):
 console.log(JSON.stringify(items.map(([r, p, login]) => {
   const pill = theirReviewCell(r).match(/<span class="pill (\\w+)" title="([^"]*)">([^<]*)<\\/span>/);
   return {cls: pill[1], tip: pill[2], label: pill[3], others: reviewerCell(p, login),
-          shared: prCells(p), head: personHead(login)};
+          shared: prCells(p), head: personHead(login).map(([label]) => label)};
 })));""")
 
 
@@ -229,17 +229,24 @@ def site_data():
 FAKE_DOM = """globalThis.FAKE = (() => {
   const el = () => ({value: "", checked: true, innerHTML: "", textContent: "", hidden: false, addEventListener() {}, setAttribute() {},
     offsetLeft: 0, clientWidth: 300, scrollLeft: 0,
+    // An element finds no children, so the page wires no queue here. A test wires one with FAKE.box.
+    querySelectorAll: () => [],
     querySelector(sel) { this.queried = sel; return {offsetLeft: 400, offsetWidth: 60}; }});
   const els = {}, tbody = el();
   // HEADS (optional, set before this): [[num, key, label]] header cells; FAKE.click(label) clicks one. HEAD_TAG
   // (optional): their tagName, "TH" by default. A cell's button keeps its attributes (h.button).
   const attrs = o => Object.assign(o, {setAttribute(a, v) { o[a] = v; }, removeAttribute(a) { delete o[a]; }});
-  const heads = (globalThis.HEADS || []).map(([num, k, label]) => { const h = attrs({label, dataset: {k},
+  const makeHeads = list => list.map(([num, k, label]) => { const h = attrs({label, dataset: {k},
     tagName: globalThis.HEAD_TAG || "TH", classList: {contains: c => c === "num" && !!num}});
     h.button = attrs({textContent: label, addEventListener: (e, f) => { h.click = f; }});
     h.querySelector = () => h.button; return h; });
+  const heads = makeHeads(globalThis.HEADS || []);
   globalThis.document = {getElementById: id => els[id] ??= el(), querySelectorAll: () => heads, querySelector: () => tbody};
-  return {els, tbody, heads, click: label => heads.find(h => h.label === label).click()};
+  const clicker = hs => label => hs.find(h => h.label === label).click();
+  // box(list): a stand-in for one reviewer's details element, with its own header cells and tbody.
+  const box = list => { const hs = makeHeads(list), body = el();
+    return {heads: hs, tbody: body, click: clicker(hs), querySelectorAll: () => hs, querySelector: () => body}; };
+  return {els, tbody, heads, box, click: clicker(heads)};
 })();
 """
 

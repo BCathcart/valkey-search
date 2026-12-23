@@ -21,7 +21,7 @@
 </div>
 
 <h2>Reviewer queues</h2>
-<p class="sub">One row per human reviewer (AI reviewers are excluded). Expand a person to see their PRs in the same columns as All open PRs, plus their own review and the other reviewers.</p>
+<p class="sub">One row per human reviewer (AI reviewers are excluded). Expand a person to see their PRs in the same columns as All open PRs, plus their own review and the other reviewers. Click a column heading in their list to sort it.</p>
 <p class="sub warn" id="poolsNote" hidden>The reviewer pools file (<code>.github/reviewer-pools.json</code>) could not be read, so everyone is listed under "Not in a pool", every current approval shows as &check; reviewer, and no PR is Waiting on merge.</p>
 <!-- A key for the star the expanded rows show (starCell); the full definition is the legend's "★ (star)" entry. -->
 <p class="sub" id="starKey"><span class="star" role="img" aria-label="Star">&#9733;</span> The author has pushed or commented since this reviewer's last review.</p>
@@ -106,6 +106,20 @@ $("idle").innerHTML = `<div class="stack" role="img" aria-label="${IDLE.map(([k,
 $("idleNote").textContent = `Each open PR is in exactly one range, so the ranges add up to the ${nPRs(SUMMARY.open).replace(/ /, " open ")}. `
   + `More than 14 days: ${SUMMARY.idleHuman[">14d"]}. Idle = time since the latest non-bot review, non-bot comment or head commit, or since the PR was opened.`;
 
+// Reviewers and Other reviewers sort on the same text, so neither can drift from the other.
+const loginsText = rs => rs.map(r => r.login).join(" ").toLowerCase();
+// Sort fields of a PR, for All open PRs and the reviewer queues alike.
+for (const p of DATA.prs) {
+  p.reviewersText = loginsText(p.reviewers);
+  p.checksRank = {fail: 0, pending: 1, none: 2, pass: 3}[p.checks] - (p.conflict ? 0.5 : 0);
+  // Status sorts by turn in rule order, then by the strongest tag (TAG_ORDER, then none): a fraction below 1.
+  const tags = TAG_ORDER.length + 1;
+  p.stageRank = STAGE_ORDER.indexOf(p.stage) + (TAG_ORDER.findIndex(k => p.approvals.includes(k)) + tags) % tags / tags;
+  // Sort on the exact seconds the cells print, not the rounded ...Days fields. No idle timestamp sorts lowest.
+  p.ageSort = since(p.createdAt);
+  p.idleSort = since(p.lastHumanActivityAt) ?? -Infinity;
+}
+
 // Reviewer queues.
 // x: exact seconds (from since()).
 const ago = x => x == null ? "" : ` ${dur(x)} ago`;
@@ -140,14 +154,30 @@ function starCell(r) {
     + (also.length ? ` They also ${andList(also)}.` : "");
   return `<span class="star" role="img" aria-label="new author activity since this review" title="${esc(tip)}">\u2605</span>`;
 }
-// Per-reviewer header: the review column is named after the reviewer ("<login>'s review").
-const personHead = login => ["PR", "Title", "Author", "Age", "Idle", `${esc(login)}'s review`, "Other reviewers", "Checks", "Status"];
-const REVIEW_COL = 5;  // the "<login>'s review" header may wrap so the column is as wide as its pills
-function personHtml(u) {
-  const rows = u.prs.map(r => {
-    const p = prByNum[r.number], c = prCells(p);
-    return `<tr>${c.pr}${c.title}${c.author}${c.age}${c.idle}${theirReviewCell(r)}<td>${reviewerCell(p, u.login)}</td>${c.checks}${c.stage}</tr>`;
+// Per-reviewer header: [label, sort field]. The review column is named after the reviewer ("<login>'s review").
+// The shared columns sort on the same fields as All open PRs. Other reviewers takes the place of Reviewers.
+const personHead = login => [["PR", "number"], ["Title", "title"], ["Author", "author"], ["Age", "ageSort"], ["Idle", "idleSort"],
+  [`${esc(login)}'s review`, "reviewRank"], ["Other reviewers", "othersText"], ["Checks", "checksRank"], ["Status", "stageRank"]];
+// One click on the review column shows what waits on this reviewer: not reviewed before reviewed, requested now
+// before not requested, then the longest wait. Exact seconds, as for Age and Idle, so a 5h wait is above a 4h one.
+// A request with no date sorts below every dated one.
+const reviewRank = r => [r.reviewed, !r.requestedNow, -(r.waitSeconds ?? 0)];
+// A copy of the PR, since one PR is in several queues and each needs its own review fields.
+const queueRow = (u, r) => {
+  const p = prByNum[r.number];
+  return {...p, entry: r, reviewRank: reviewRank(r), othersText: loginsText(p.reviewers.filter(x => x.login !== u.login))};
+};
+// Ties go by PR number, as in All open PRs.
+function personRows(u) {
+  return u.prs.map(r => queueRow(u, r)).sort(byKey(u.sort, (a, b) => a.number - b.number)).map(p => {
+    const c = prCells(p);
+    return `<tr>${c.pr}${c.title}${c.author}${c.age}${c.idle}${theirReviewCell(p.entry)}<td>${reviewerCell(p, u.login)}</td>${c.checks}${c.stage}</tr>`;
   }).join("");
+}
+function personHtml(u) {
+  // The review header may wrap, so the column is only as wide as its pills.
+  const ths = personHead(u.login).map(([h, k]) =>
+    `<th${NUM_HEAD.has(h) ? ' class="num"' : k === "reviewRank" ? ' class="wrap-head"' : ""} data-k="${k}"><button type="button">${h}</button></th>`).join("");
   const waitNote = u.unknownWait ? `, ${u.unknownWait} of them with no request date` : "";
   return `<details class="person"><summary>
       <div class="who">${esc(u.login)}</div>
@@ -160,26 +190,27 @@ function personHtml(u) {
     </summary><div class="inner">
       <p><a href="https://github.com/${esc(DATA.repo)}/pulls?q=${encodeURIComponent("is:open is:pr review-requested:" + u.login)}">Open ${esc(u.login)}'s review requests on GitHub</a>
         (${u.requestedNow} awaiting and requested now${waitNote}) &middot; ${nPRs(u.total)} on their queue</p>
-      <div class="wrap"><table class="ptable" aria-label="${esc(u.login)}'s PRs"><thead><tr>${personHead(u.login).map((h, i) => `<th${NUM_HEAD.has(h) ? ' class="num"' : i === REVIEW_COL ? ' class="wrap-head"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="wrap"><table class="ptable" aria-label="${esc(u.login)}'s PRs"><thead><tr>${ths}</tr></thead><tbody>${personRows(u)}</tbody></table></div>
     </div></details>`;
 }
+// box: the person's details element. Each list keeps its own state in u.sort.
+function sortQueue(box, u) {
+  const heads = [...box.querySelectorAll("th[data-k]")], body = box.querySelector("tbody");
+  sortable(heads, u.sort, () => { body.innerHTML = personRows(u); markSort(heads, u.sort); });
+  markSort(heads, u.sort);
+}
 const POOL_TITLE = {"first-pass": "First-pass pool", maintainer: "Maintainer pool", other: "Not in a pool"};
-$("people").innerHTML = ["first-pass", "maintainer", "other"].map(pool => {
-  const us = DATA.people.filter(u => u.pool === pool);
-  return us.length ? `<div class="poolhdr">${POOL_TITLE[pool]}</div>` + us.map(personHtml).join("") : "";
-}).join("");
+const byPool = ["first-pass", "maintainer", "other"].map(pool => [pool, DATA.people.filter(u => u.pool === pool)]);
+// The default: PR number, lowest first. This decides what shows, as on the other tables. data.json keeps the same
+// order so that other readers get a stable one.
+for (const u of DATA.people) u.sort = {key: "number", dir: 1};
+$("people").innerHTML = byPool.map(([pool, us]) =>
+  us.length ? `<div class="poolhdr">${POOL_TITLE[pool]}</div>` + us.map(personHtml).join("") : "").join("");
+// The details elements come in the order they were drawn.
+const drawn = byPool.flatMap(([, us]) => us);
+[...$("people").querySelectorAll("details.person")].forEach((box, i) => sortQueue(box, drawn[i]));
 
 // All-PRs table: sortable and filterable.
-for (const p of DATA.prs) {
-  p.reviewersText = p.reviewers.map(r => r.login).join(" ").toLowerCase();
-  p.checksRank = {fail: 0, pending: 1, none: 2, pass: 3}[p.checks] - (p.conflict ? 0.5 : 0);
-  // Status sorts by turn in rule order, then by the strongest tag (TAG_ORDER, then none): a fraction below 1.
-  const tags = TAG_ORDER.length + 1;
-  p.stageRank = STAGE_ORDER.indexOf(p.stage) + (TAG_ORDER.findIndex(k => p.approvals.includes(k)) + tags) % tags / tags;
-  // Sort on the exact seconds the cells print, not the rounded ...Days fields. No idle timestamp sorts lowest.
-  p.ageSort = since(p.createdAt);
-  p.idleSort = since(p.lastHumanActivityAt) ?? -Infinity;
-}
 fillTurnTagFilters();
 const heads = [...document.querySelectorAll("#prs th[data-k]")];
 const sortState = {key: "ageSort", dir: -1};
